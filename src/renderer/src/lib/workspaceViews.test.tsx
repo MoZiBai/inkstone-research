@@ -140,7 +140,7 @@ describe('workspace view rendering boundaries', () => {
   })
   it('shows the actual retention rule and protects unavailable backups even when a previous schedule failed', () => {
     const noop = () => undefined
-    const file = { id: 'one', kind: 'auto' as const, projectId: null, managed: false, path: 'one.db', createdAt: '',
+    const file = { id: 'one', kind: 'auto' as const, projectId: null, managed: false, path: 'inkstone-before-upgrade-v12-sample.db', createdAt: '',
       sizeBytes: 50, isAvailable: true, restoreProblem: null }
     const html = renderToStaticMarkup(<DatabaseTransferDialog busy={false} managerBusy={false} manager={{
       settings: { effectiveDirectory: 'backup', defaultDirectory: 'backup', customDirectory: null,
@@ -154,6 +154,8 @@ describe('workspace view rendering boundaries', () => {
     expect(html).toContain('保留最近 25 份')
     expect(html).toContain('备份目录不可写')
     expect(html).toContain('1 份可导入 · 2 份不可用')
+    expect(html).toContain('>升级前备份</span>')
+    expect(html).toContain('>目录中发现</span>')
     expect(html).toContain('无法读取数据库')
     expect(html.match(/<button[^>]*disabled[^>]*>导入此备份/g)).toHaveLength(2)
     expect(html).not.toContain('删除')

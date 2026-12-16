@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 178" fill="none">
+  <ellipse cx="161" cy="151" rx="124" ry="9" fill="#263f37" opacity=".08"/>
+  <circle cx="209" cy="63" r="46" fill="#f4dece"/>
+  <path d="M255 125Q259 86 289 58M263 92Q266 70 263 58M258 111Q272 93 288 92" stroke="#536d60" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M262 71Q242 60 254 39Q268 53 262 71M269 88Q274 56 302 51Q293 75 269 88M262 104Q283 82 310 91Q286 109 262 104" fill="#789782"/>
+  <path d="M47 124Q47 87 24 77M47 111Q46 99 52 94" stroke="#48685d" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M40 96Q22 94 14 70Q40 77 40 96M46 110Q42 85 59 79Q62 101 46 110" fill="#abc0ac"/>
+  <g stroke="#2d4b43" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+    <g transform="rotate(-11 104 68)">
+      <rect x="71" y="33" width="90" height="87" rx="5" fill="#d9e4d8"/>
+      <path d="M85 49H114M86 59H142M86 68H128" stroke="#849d8e"/>
+    </g>
+    <g transform="rotate(7 192 66)">
+      <rect x="135" y="21" width="94" height="106" rx="5" fill="#fffefa"/>
+      <path d="M151 40H180" stroke="#b86442" stroke-width="4"/>
+      <path d="M151 54H206M151 63H213M151 72H192" stroke="#a2aea3"/>
+      <path d="M200 27V15A6 6 0 0 1 212 15V34A4 4 0 0 1 204 34V19" stroke="#bb6b4c" stroke-width="2.7"/>
+    </g>
+    <path d="M37 140L57 89L161 103L262 88L283 140Q282 146 270 146H177Q161 157 143 146H48Q36 146 37 140Z" fill="#426459"/>
+    <path d="M43 137L61 85L159 95L258 85L277 136Q222 128 161 145Q95 129 43 137Z" fill="#e5eadd"/>
+    <path d="M47 130L65 78Q106 67 160 90Q209 68 254 78L273 130Q215 119 160 140Q109 119 47 130Z" fill="#fffef7"/>
+    <path d="M160 90V140" stroke="#536e62"/>
+    <path d="M79 92Q113 89 143 100M76 101Q109 98 143 110M72 111Q97 108 124 115M180 100Q209 89 240 92M180 110Q210 99 243 101M181 119Q196 113 224 111" stroke="#a3b3a7"/>
+    <path d="M180 110Q203 101 224 101" stroke="#e09a6a" stroke-width="6" opacity=".58"/>
+    <path d="M104 126L101 155L111 149L119 158L122 129Q113 127 104 126Z" fill="#c36b4b"/>
+  </g>
+</svg>

@@ -1284,6 +1284,52 @@ select:focus-visible {
   place-items: center;
 }
 
+.main-shell.onboarding {
+  grid-template-rows: auto minmax(0, 1fr);
+  background: radial-gradient(ellipse at 50% 43%, var(--paper-50), var(--paper-100) 76%);
+}
+
+.onboarding .topbar {
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.first-project {
+  margin-bottom: 5vh;
+  text-align: center;
+}
+
+.first-project-art {
+  height: clamp(110px, 19vh, 188px);
+  background: url("./reading-desk.svg") no-repeat center / contain;
+}
+
+.first-project h2 {
+  margin: 19px 0 12px;
+  font-family: var(--serif);
+  font-size: calc(26px + var(--font-delta));
+  letter-spacing: .045em;
+}
+
+.first-project p {
+  margin: 0;
+  font-size: calc(14px + var(--font-delta));
+  line-height: 1.9;
+  color: var(--ink-600);
+}
+
+.first-project-actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 26px;
+}
+
+.first-project-actions .button {
+  min-height: 41px;
+  padding-inline: 18px;
+  font-size: calc(13px + var(--font-delta));
+}
+
 .workspace-view {
   container: workspace / inline-size;
   width: 100%;
@@ -5960,6 +6006,19 @@ body.reading-panel-resizing * {
   font-size: calc(12px + var(--font-delta));
   line-height: 1.5;
   text-align: center;
+}
+
+.project-list-empty button {
+  display: block;
+  margin: 5px auto 0;
+  padding: 5px;
+  color: #edc2a7;
+  border: none;
+  background: transparent;
+}
+
+.project-list-empty button:hover {
+  text-decoration: underline;
 }
 
 .sidebar-collapsed .project-list-tools,

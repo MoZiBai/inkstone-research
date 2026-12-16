@@ -27,6 +27,7 @@ import {
   ShieldCheck,
   Trash2,
   Type,
+  Upload,
   TextSelect
 } from 'lucide-react'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -142,6 +143,10 @@ export default function App(): React.JSX.Element {
   } | null>(null)
   const deferredProjectQuery = useDeferredValue(projectQuery)
   const deferredProjectSearchQuery = useDeferredValue(projectSearchQuery)
+  const clearProjectFilters = (): void => {
+    setProjectQuery('')
+    setProjectFilter('all')
+  }
 
   const notify = useCallback((message: string, kind: NoticeKind = 'success'): void => {
     const notice = { message, kind }
@@ -425,6 +430,10 @@ export default function App(): React.JSX.Element {
     )
     setDatabaseBusy(false)
     if (succeeded && resultHolder.value) {
+      if (!snapshot?.projects.length) {
+        clearProjectFilters()
+        setActiveView('reading')
+      }
       await loadBackupManager()
       setDatabaseImportResult(resultHolder.value)
       setPendingDatabaseImport(null)
@@ -604,7 +613,7 @@ export default function App(): React.JSX.Element {
           </button>
         </div>
 
-        <div className="project-list-tools">
+        {snapshot.projects.length > 0 && <div className="project-list-tools">
           <label className="sidebar-search-box">
             <Search size={14} />
             <input
@@ -636,7 +645,7 @@ export default function App(): React.JSX.Element {
               <option value="cards">卡片数</option>
             </select>
           </div>
-        </div>
+        </div>}
 
         <nav className="project-navigation" aria-label="阅读项目">
           {visibleProjects.map((project) => (
@@ -664,7 +673,9 @@ export default function App(): React.JSX.Element {
             </button>
           ))}
           {visibleProjects.length === 0 && snapshot.projects.length > 0 ? (
-            <p className="project-list-empty">没有符合条件的项目</p>
+            <div className="project-list-empty">没有符合条件的项目
+              <button type="button" onClick={clearProjectFilters}>清除筛选</button>
+            </div>
           ) : null}
         </nav>
 
@@ -690,7 +701,7 @@ export default function App(): React.JSX.Element {
         </footer>
       </aside>
 
-      <main className="main-shell">
+      <main className={currentProject ? 'main-shell' : 'main-shell onboarding'}>
         <header className="topbar">
           <div className="project-heading">
             <span className="project-color" style={{ backgroundColor: currentProject?.color }} />
@@ -899,7 +910,7 @@ export default function App(): React.JSX.Element {
           </div>
         </header>
 
-        <nav className="view-tabs" aria-label="项目视图">
+        {currentProject && <nav className="view-tabs" aria-label="项目视图">
           {tabs.map((tab) => {
             const Icon = tab.icon
             const count =
@@ -916,7 +927,6 @@ export default function App(): React.JSX.Element {
                 aria-current={activeView === tab.id ? 'page' : undefined}
                 key={tab.id}
                 type="button"
-                disabled={!currentProject}
                 onClick={() => setActiveView(tab.id)}
               >
                 <Icon size={17} />
@@ -925,24 +935,27 @@ export default function App(): React.JSX.Element {
               </button>
             )
           })}
-        </nav>
+        </nav>}
 
         <section className="view-container">
           {fatalError ? <div role="alert" className="workspace-refresh-warning">界面刷新失败，当前仍显示上次内容。<button className="button ghost compact" type="button" onClick={() => void loadWorkspace(snapshot.currentProjectId ?? undefined)}>重试刷新</button><small>{fatalError}</small></div> : null}
           {!currentProject ? (
             <div className="workspace-view empty-workspace-view">
-              <div className="empty-state">
-                <FolderKanban size={27} />
-                <h3>从一个阅读项目开始</h3>
-                <p>用项目组织一本书、一个主题或一项写作任务。</p>
-                <button
-                  className="button primary"
-                  type="button"
-                  onClick={() => setProjectDialogMode('create')}
-                >
-                  <Plus size={15} /> 新建项目
-                </button>
-              </div>
+              <section className="first-project" aria-labelledby="first-project-title">
+                <div className="first-project-art" aria-hidden="true" />
+                <h2 id="first-project-title">从一个阅读项目开始</h2>
+                <p>为一本书、一个主题或一项写作任务创建项目。<br />导入 PDF，摘录原文，把自己的想法整理成提纲。</p>
+                <div className="first-project-actions">
+                  <button className="button primary" type="button" disabled={databaseBusy}
+                    onClick={() => setProjectDialogMode('create')}>
+                    <Plus size={17} /> 新建项目
+                  </button>
+                  <button className="button secondary" type="button" disabled={databaseBusy}
+                    onClick={() => void chooseDatabaseImport('database')}>
+                    <Upload size={16} /> {databaseBusy ? '正在读取…' : '导入已有备份'}
+                  </button>
+                </div>
+              </section>
             </div>
           ) : (
             <>
@@ -1054,6 +1067,7 @@ export default function App(): React.JSX.Element {
               () => newProjectId
             )
             if (succeeded && newProjectId) {
+              clearProjectFilters()
               setReadingRequest(null)
               setFocusCardId(null)
               setProjectDialogMode(null)
