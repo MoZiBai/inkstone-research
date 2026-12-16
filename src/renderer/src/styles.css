@@ -4526,7 +4526,8 @@ body.reading-panel-resizing * {
     linear-gradient(rgba(224, 217, 204, 0.18) 1px, transparent 1px) 0 0 / 28px 28px,
     #eeece5;
   overscroll-behavior: contain;
-  scroll-behavior: smooth;
+  overflow-anchor: none;
+  scroll-behavior: auto;
 }
 
 .pdf-page-stack {

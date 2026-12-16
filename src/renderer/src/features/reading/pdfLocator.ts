@@ -69,6 +69,33 @@ export function locatorFromRange(
   }
 }
 
+export function contextFromRange(layer: HTMLElement | null, selection: Range): { before: string; after: string } {
+  if (!layer || !layer.contains(selection.startContainer) || !layer.contains(selection.endContainer)) {
+    return { before: '', after: '' }
+  }
+  const prefix = selection.cloneRange()
+  prefix.selectNodeContents(layer)
+  prefix.setEnd(selection.startContainer, selection.startOffset)
+  const suffix = selection.cloneRange()
+  suffix.selectNodeContents(layer)
+  suffix.setStart(selection.endContainer, selection.endOffset)
+  const read = (range: Range): string => {
+    const fragment = range.cloneContents()
+    for (const br of fragment.querySelectorAll('br')) br.replaceWith('\n')
+    return (fragment.textContent ?? '').replace(/[^\S\n]+/g, ' ').trim()
+  }
+  return trimContext(read(prefix), read(suffix))
+}
+
+export function trimContext(prefix: string, suffix: string): { before: string; after: string } {
+  const before = Array.from(prefix)
+  const after = Array.from(suffix)
+  return {
+    before: (before.length > MAX_CONTEXT_LENGTH ? '…' : '') + before.slice(-MAX_CONTEXT_LENGTH).join(''),
+    after: after.slice(0, MAX_CONTEXT_LENGTH).join('') + (after.length > MAX_CONTEXT_LENGTH ? '…' : '')
+  }
+}
+
 export function buildContext(pageText: string, selectedText: string): {
   before: string
   after: string

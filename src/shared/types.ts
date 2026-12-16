@@ -367,6 +367,7 @@ export interface UpdateBackupSettingsInput {
 }
 
 export interface CreateCardFromSelectionInput {
+  highlightColor?: string
   projectId: string
   documentId: string
   rawText: string

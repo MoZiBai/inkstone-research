@@ -29,6 +29,7 @@ use super::schema::{migrate_database, SCHEMA_VERSION};
 
 mod backup;
 mod merge;
+mod selection;
 use backup::{backup_key, backup_problem, BackupChecks};
 
 pub struct Repository {
@@ -1877,33 +1878,10 @@ impl Repository {
         } else {
             "normal".to_owned()
         };
-        let excerpt_id = transaction
-            .query_row(
-                r#"
-                SELECT id
-                FROM source_excerpts
-                WHERE document_id = ?1 AND raw_text = ?2 AND pdf_page = ?3
-                  AND locator_json = ?4 AND source_hash IS ?5
-                LIMIT 1
-                "#,
-                params![
-                    input.document_id,
-                    input.raw_text,
-                    input.pdf_page,
-                    input.locator_json,
-                    source_hash
-                ],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-
-        let excerpt_exists: i64 = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM source_excerpts WHERE id = ?1)",
-            params![excerpt_id],
-            |row| row.get(0),
-        )?;
-        if excerpt_exists == 0 {
+        let previous = selection::excerpt(&transaction, &input, source_hash.as_deref())?;
+        let is_new = previous.is_none();
+        let excerpt_id = previous.unwrap_or_else(|| Uuid::new_v4().to_string());
+        if is_new {
             transaction.execute(
                 r#"
                 INSERT INTO source_excerpts
@@ -1935,20 +1913,15 @@ impl Repository {
             .optional()?
             .is_some()
         {
-            return Err(AppError::Validation(
-                "这段原文已经存在研究卡片；原阅读笔记仍已保留。".into(),
-            ));
+            let message = if input.source_reading_note_id.is_some() {
+                "这段原文已有卡片，原阅读笔记已保留。"
+            } else {
+                "这段原文在当前项目中已有卡片。"
+            };
+            return Err(AppError::Validation(message.into()));
         }
 
-        ensure_selection_highlight(
-            &transaction,
-            &input.project_id,
-            &input.document_id,
-            input.pdf_page,
-            &input.raw_text,
-            &input.locator_json,
-            &now,
-        )?;
+        selection::ensure_highlight(&transaction, &input, &now)?;
 
         let category_id: String = transaction
             .query_row(
@@ -2009,6 +1982,26 @@ impl Repository {
         validate_selection_text(&input.selected_text)?;
         validate_locator(&input.locator_json, input.page_number)?;
         ensure_project_document(&self.connection, &input.project_id, &input.document_id)?;
+        if let Some(existing) = selection::annotation(
+            &self.connection,
+            &input.project_id,
+            &input.document_id,
+            &input.kind,
+            input.page_number,
+            &input.selected_text,
+            &input.locator_json,
+        )? {
+            if !input.comment.trim().is_empty() {
+                return Err(AppError::Validation(
+                    "此处已有同类批注，请打开原批注修改评论。".into(),
+                ));
+            }
+            self.connection.execute(
+                "UPDATE pdf_annotations SET color=?1,updated_at=?2 WHERE id=?3",
+                params![color, timestamp(), existing],
+            )?;
+            return Ok(existing);
+        }
 
         let id = Uuid::new_v4().to_string();
         let now = timestamp();
@@ -3505,53 +3498,6 @@ fn write_card_tags(
     Ok(())
 }
 
-fn ensure_selection_highlight(
-    transaction: &Transaction<'_>,
-    project_id: &str,
-    document_id: &str,
-    page_number: i64,
-    selected_text: &str,
-    locator_json: &str,
-    now: &str,
-) -> AppResult<String> {
-    if let Some(existing_id) = transaction
-        .query_row(
-            r#"
-            SELECT id
-            FROM pdf_annotations
-            WHERE project_id = ?1 AND document_id = ?2 AND kind = 'highlight'
-              AND page_number = ?3 AND locator_json = ?4 AND source_hash IS (SELECT file_hash FROM documents WHERE id=?2)
-            LIMIT 1
-            "#,
-            params![project_id, document_id, page_number, locator_json],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-    {
-        return Ok(existing_id);
-    }
-
-    let annotation_id = Uuid::new_v4().to_string();
-    transaction.execute(
-        r#"
-        INSERT INTO pdf_annotations
-          (id, project_id, document_id, kind, page_number, color,
-           selected_text, locator_json, comment, created_at, updated_at, source_hash)
-        VALUES (?1, ?2, ?3, 'highlight', ?4, '#e8bd55', ?5, ?6, '', ?7, ?7, (SELECT file_hash FROM documents WHERE id=?3))
-        "#,
-        params![
-            annotation_id,
-            project_id,
-            document_id,
-            page_number,
-            selected_text,
-            locator_json,
-            now
-        ],
-    )?;
-    Ok(annotation_id)
-}
-
 fn ensure_project_exists(connection: &Connection, project_id: &str) -> AppResult<()> {
     let exists: i64 = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
@@ -4604,6 +4550,7 @@ mod tests {
                 comment: "这条质疑应成为卡片评论。".into(),
                 tags: vec!["质疑".into()],
                 source_reading_note_id: Some(note_id.clone()),
+                highlight_color: None,
             })
             .expect("convert note to card");
 
@@ -5594,6 +5541,7 @@ mod tests {
                     comment: "用于验证重启后仍可回到原文。".into(),
                     tags: vec!["PDF".into(), "定位".into()],
                     source_reading_note_id: None,
+                    highlight_color: None,
                 })
                 .expect("create card from selection");
             let annotation_id: String = repository

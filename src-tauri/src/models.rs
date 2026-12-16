@@ -467,6 +467,7 @@ pub struct UpdateBackupSettingsInput {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateCardFromSelectionInput {
+    pub highlight_color: Option<String>,
     pub project_id: String,
     pub document_id: String,
     pub raw_text: String,

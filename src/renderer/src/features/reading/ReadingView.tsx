@@ -74,6 +74,7 @@ import {
   type DocumentGroupTreeNode
 } from './documentGroups'
 import { selectionFromReadingNote } from './readingNoteCardDraft'
+import { loadDefaultAnnotationColor } from './annotationColors'
 import {
   adjustReadingPanel,
   DEFAULT_READING_PANEL_WIDTHS,
@@ -759,6 +760,7 @@ export function ReadingView({
           projectId: snapshot.currentProjectId as string,
           documentId: selectedDocument.id,
           rawText: selection.text,
+          highlightColor: loadDefaultAnnotationColor('highlight'),
           displayText: input.displayText,
           pdfPage: selection.pageNumber,
           locatorJson: JSON.stringify(selection.locator),
@@ -770,7 +772,7 @@ export function ReadingView({
         }),
       pendingCard.sourceReadingNoteId
         ? '阅读笔记已转为阅读卡片并从笔记列表移除。'
-        : '阅读卡片和对应高亮已创建，并放入“待归类”。'
+        : '卡片已加入“' + (snapshot.categories.find(category => category.isDefault)?.name ?? '默认分类') + '”，原文已高亮。'
     )
     if (succeeded) setPendingCard(null)
   }

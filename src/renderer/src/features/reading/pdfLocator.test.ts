@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildContext,
+  trimContext,
   mergePdfRects,
   normalizeWhitespace,
   parsePdfLocator,
@@ -8,6 +9,13 @@ import {
 } from './pdfLocator'
 
 describe('PDF locator helpers', () => {
+  it('keeps the selected occurrence, line boundaries and whole characters near a context limit', () => {
+    const context = trimContext('甲'.repeat(190) + '\n第一处重复\n第二处', '之后\n' + '𠮷'.repeat(191))
+    expect(context.before.endsWith('第一处重复\n第二处')).toBe(true)
+    expect(context.after.endsWith('𠮷…')).toBe(true)
+    expect(Array.from(context.before)).toHaveLength(181)
+    expect(Array.from(context.after)).toHaveLength(181)
+  })
   it('parses normalized locators and rejects malformed coordinates', () => {
     expect(
       parsePdfLocator(
