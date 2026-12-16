@@ -41,12 +41,19 @@ pub struct Repository {
 impl Repository {
     pub fn open(path: &Path) -> AppResult<Self> {
         let mut connection = Connection::open(path)?;
+        let previous = backup::snapshot_before_upgrade(&connection, path)?;
         migrate_database(&mut connection)?;
         activity::track_project_activity(&connection)?;
-        Ok(Self {
+        let mut repository = Self {
             connection,
             backup_checks: Default::default(),
-        })
+        };
+        if let Some(backup) = previous {
+            // Keep this separate from automatic rotation, even after the user
+            // changes the scheduled backup directory or retention policy.
+            repository.record_backup_at(&backup, "auto", None, None, &timestamp())?;
+        }
+        Ok(repository)
     }
 
     #[cfg(test)]

@@ -194,7 +194,7 @@ export function DatabaseTransferDialog({
 
               <div className="backup-policy-hint">
                 <p>周期从启动时算起，收起到托盘后继续计时，退出后停止。</p>
-                <p>仅清理当前目录中由砚台管理的可用备份。单独导出和扫描发现的文件始终保留。</p>
+                <p>只清理当前目录中由砚台管理的可用备份。升级前备份、单独导出和扫描发现的文件均保留。</p>
               </div>
             </div>
 

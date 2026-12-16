@@ -14,6 +14,7 @@ use tauri::{
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, WindowEvent,
 };
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 pub(crate) static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -38,7 +39,24 @@ pub fn run() {
             let app_data_directory = app.path().app_data_dir()?;
             fs::create_dir_all(&app_data_directory)?;
             let database_path = app_data_directory.join("inkstone.db");
-            let repository = Repository::open(&database_path)?;
+            let repository = match Repository::open(&database_path) {
+                Ok(repository) => repository,
+                Err(error) => {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.hide();
+                    }
+                    let handle = app.handle().clone();
+                    app.dialog()
+                        .message(format!(
+                            "{error}\n\n资料库位置\n{}",
+                            database_path.display()
+                        ))
+                        .title("砚台无法打开本地资料库")
+                        .kind(MessageDialogKind::Error)
+                        .show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+            };
             let backup_directory = app_data_directory.join("backups");
             fs::create_dir_all(&backup_directory)?;
             let pdf_library_directory = app_data_directory.join("pdf-library");

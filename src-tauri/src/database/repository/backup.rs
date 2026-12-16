@@ -4,6 +4,39 @@ use std::{cell::RefCell, time::SystemTime};
 type Check = (u64, SystemTime, Option<String>);
 pub(super) type BackupChecks = RefCell<BTreeMap<String, Check>>;
 
+pub(super) fn snapshot_before_upgrade(db: &Connection, path: &Path) -> AppResult<Option<PathBuf>> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if !(1..SCHEMA_VERSION).contains(&version)
+        || !db.query_row("SELECT EXISTS(SELECT 1 FROM projects)", [], |r| {
+            r.get::<_, bool>(0)
+        })?
+    {
+        return Ok(None);
+    }
+    let directory = path.with_file_name("backups");
+    let id = Uuid::new_v4();
+    let temporary = directory.join(format!(".inkstone-export-{id}.tmp"));
+    let destination = directory.join(format!(
+        "inkstone-before-upgrade-v{version}-{}-{id}.db",
+        Utc::now().format("%Y%m%d-%H%M%S")
+    ));
+    let snapshot = || -> AppResult<()> {
+        fs::create_dir_all(&directory)?;
+        create_database_copy(db, &temporary)?;
+        ensure_foreign_keys_are_valid(&validate_database_file(&temporary)?)?;
+        fs::rename(&temporary, &destination)?;
+        Ok(())
+    };
+    if let Err(error) = snapshot() {
+        remove_sqlite_temporary_files(&temporary);
+        return Err(AppError::Validation(format!(
+            "无法创建升级前备份，资料库尚未升级。请检查磁盘空间和备份目录权限后重试。\n{}\n{error}",
+            directory.display()
+        )));
+    }
+    Ok(Some(destination))
+}
+
 // Only expect columns available before upgrading the snapshot. Use the same
 // column list as the importer so an incomplete file cannot displace a good one.
 pub(super) fn validate_columns(db: &Connection, version: i64) -> AppResult<()> {

@@ -405,6 +405,34 @@ mod tests {
         );
         assert_eq!(original, fs::read(&source)?);
         drop(repo);
+
+        // Opening a local v12 library must first leave a usable old-format copy.
+        // Simulate a non-writable backup target and retry after resolving it.
+        let directory = root.join("backups");
+        fs::write(&directory, b"blocked")?;
+        assert!(
+            matches!(Repository::open(&source), Err(AppError::Validation(message)) if message.contains("尚未升级"))
+        );
+        assert_eq!(original, fs::read(&source)?);
+        fs::remove_file(&directory)?;
+        let mut upgraded = Repository::open(&source)?;
+        let records = upgraded.backup_records()?;
+        assert_eq!(records.len(), 1);
+        let copy = &records[0];
+        assert!(!copy.managed && copy.is_available && copy.restore_problem.is_none());
+        assert!(copy.path.contains("inkstone-before-upgrade-v12-"));
+        assert!(upgraded.delete_automatic_backup(&copy.id).is_err());
+        let version =
+            |db: &Connection| db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0));
+        assert_eq!(
+            version(&validate_database_file(Path::new(&copy.path))?)?,
+            12
+        );
+        assert_eq!(version(&upgraded.connection)?, SCHEMA_VERSION);
+        drop(upgraded);
+        assert_eq!(Repository::open(&source)?.backup_records()?.len(), 1);
+        fs::remove_file(&copy.path)?;
+        fs::remove_dir(directory)?;
         for file in [source, local, safety] {
             fs::remove_file(file)?;
         }
