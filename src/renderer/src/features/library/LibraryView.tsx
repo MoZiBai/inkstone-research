@@ -466,13 +466,7 @@ export function LibraryView({
           card={editingCard}
           researchRoles={snapshot.researchRoles}
           availableTags={[...new Set(snapshot.cards.flatMap((card) => card.tags))]}
-          outlineUsages={snapshot.outlineLinks
-            .filter((link) => link.projectCardId === editingCard.id)
-            .map((link) => ({
-              linkId: link.id,
-              nodeTitle: snapshot.outlineNodes.find((node) => node.id === link.outlineNodeId)?.title ?? '未知章节',
-              note: link.note
-            }))}
+          outline={snapshot}
           onSave={saveCard}
           onClose={() => setEditingCard(null)}
           onOpenSource={() => { setEditingCard(null); onOpenSource(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson, editingCard.sourceHash) }}

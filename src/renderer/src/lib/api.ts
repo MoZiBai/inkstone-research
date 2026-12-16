@@ -21,6 +21,7 @@ import type {
   PdfImportPreview,
   InkstoneApi,
   MoveOutlineNodeInput,
+  OutlineCardLink,
   MoveDocumentToGroupInput,
   RemoveDocumentInput,
   UpdateCardInput,
@@ -153,6 +154,8 @@ export const api: InkstoneApi = {
     invoke<void>('update_outline_card_link', { input }),
   removeOutlineLink: (linkId: string) =>
     invoke<void>('remove_outline_link', { linkId }),
+  restoreOutlineLink: (link: OutlineCardLink, index: number) =>
+    invoke<void>('restore_outline_link', { link, index }),
   moveOutlineCard: (linkId: string, direction: -1 | 1) =>
     invoke<void>('move_outline_card', { linkId, direction })
 }

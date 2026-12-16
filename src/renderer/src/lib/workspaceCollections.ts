@@ -2,6 +2,7 @@ import type {
   OutlineCardLink,
   OutlineNode,
   ProjectCardView,
+  WorkspaceSnapshot,
   SynthesisCategory
 } from '@shared/types'
 
@@ -58,7 +59,17 @@ export function groupCardsByCategory(
   return grouped
 }
 
+export function cardOutlineUsages(
+  outline: Pick<WorkspaceSnapshot, 'outlineLinks' | 'outlineNodes'>,
+  cardId: string
+): Array<{ linkId: string; nodeTitle: string; note: string }> {
+  const links = outline.outlineLinks.filter(link => link.projectCardId === cardId)
+  const paths = buildOutlineWorkspaceIndexes(outline.outlineNodes, [], links).pathsByNodeId
+  return links.map(link => ({ linkId: link.id, nodeTitle: paths.get(link.outlineNodeId) || '未知章节', note: link.note }))
+}
+
 export interface OutlineWorkspaceIndexes {
+  pathsByNodeId: Map<string, string>
   cardsById: Map<string, ProjectCardView>
   nodesById: Map<string, OutlineNode>
   linksByNodeId: Map<string, OutlineCardLink[]>
@@ -112,6 +123,7 @@ export function buildOutlineWorkspaceIndexes(
   }
 
   return {
+    pathsByNodeId: pathByNodeId,
     cardsById,
     nodesById,
     linksByNodeId,

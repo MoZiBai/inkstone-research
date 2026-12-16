@@ -1,5 +1,7 @@
 import { X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+
+export const SavingContext = createContext(false)
 
 const modalStack: HTMLElement[] = []
 
@@ -23,6 +25,9 @@ export function Modal({
   placement = 'center'
 }: ModalProps): React.JSX.Element {
   const dialogRef = useRef<HTMLElement>(null)
+  const busy = useContext(SavingContext)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
   const closeRef = useRef(onClose)
   const dirtyRef = useRef(hasUnsavedChanges)
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
@@ -32,6 +37,7 @@ export function Modal({
   confirmingDiscardRef.current = confirmingDiscard
 
   const requestClose = useCallback((): void => {
+    if (busyRef.current) return
     if (dirtyRef.current) setConfirmingDiscard(true)
     else closeRef.current()
   }, [])
@@ -43,11 +49,12 @@ export function Modal({
     modalStack.push(dialog)
     const focusFrame = window.requestAnimationFrame(() => {
       const target =
-        dialog.querySelector<HTMLElement>('[autofocus]') ??
+        dialog.querySelector<HTMLElement>('[data-initial-focus], [autofocus]') ??
+        dialog.querySelector<HTMLElement>('input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled])') ??
         dialog.querySelector<HTMLElement>(
           'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
         )
-      ;(target ?? dialog).focus()
+      ;(target ?? dialog).focus({ preventScroll: true })
     })
 
     const handleKeyDown = (event: KeyboardEvent): void => {
@@ -115,11 +122,11 @@ export function Modal({
             <h2>{title}</h2>
             {subtitle ? <p>{subtitle}</p> : null}
           </div>
-          <button className="icon-button" type="button" onClick={requestClose} aria-label="关闭">
+          <button className="icon-button" type="button" disabled={busy} onClick={requestClose} aria-label="关闭">
             <X size={17} />
           </button>
         </header>
-        <div className="modal-content">{children}</div>
+        <div className="modal-content" aria-busy={busy} inert={busy}>{children}</div>
         {confirmingDiscard ? (
           <div className="modal-discard-shield" role="alertdialog" aria-modal="true" aria-label="放弃未保存的修改？">
             <div className="modal-discard-card">

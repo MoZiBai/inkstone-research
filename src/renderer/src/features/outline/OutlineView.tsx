@@ -47,6 +47,14 @@ interface DropTarget {
   placement: OutlinePlacement
 }
 
+function dropAt(event: React.DragEvent<HTMLElement>, nodeId: string, draggedId: string | null): DropTarget | null {
+  if (!draggedId || draggedId === nodeId) return null
+  const target = event.currentTarget.querySelector('.outline-node-main') ?? event.currentTarget
+  const rect = target.getBoundingClientRect()
+  const ratio = (event.clientY - rect.top) / rect.height
+  return { nodeId, placement: ratio < 0.26 ? 'before' : ratio > 0.74 ? 'after' : 'inside' }
+}
+
 export function OutlineView({
   snapshot,
   runMutation,
@@ -66,6 +74,17 @@ export function OutlineView({
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
   const [viewingCard, setViewingCard] = useState<ProjectCardView | null>(null)
   const [editingLink, setEditingLink] = useState<OutlineCardLink | null>(null)
+  const [removedLinks, setRemovedLinks] = useState<Array<{ link: OutlineCardLink; index: number }>>([])
+  const lastRemoval = removedLinks.at(-1)
+  const removeLink = async (link: OutlineCardLink, index: number): Promise<void> => {
+    const ok = await runMutation(() => api.removeOutlineLink(link.id), '已从本章节移除，原卡片仍保留。')
+    if (ok && link.note.trim()) setRemovedLinks(current => [...current, { link, index }])
+  }
+  const undoRemoval = async (): Promise<void> => {
+    if (!lastRemoval) return
+    const ok = await runMutation(() => api.restoreOutlineLink(lastRemoval.link, lastRemoval.index), '已恢复卡片顺序和本节使用说明。')
+    if (ok) setRemovedLinks(current => current.slice(0, -1))
+  }
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'manual'>('idle')
   const [copyText, setCopyText] = useState('')
   const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -147,16 +166,19 @@ export function OutlineView({
     })
   }
 
-  const moveNode = async (): Promise<void> => {
-    if (!draggedNodeId || !dropTarget) return
-    const input = {
-      nodeId: draggedNodeId,
-      targetNodeId: dropTarget.nodeId,
-      placement: dropTarget.placement
-    }
+  const moveNode = async (target: DropTarget | null): Promise<void> => {
     setDraggedNodeId(null)
     setDropTarget(null)
-    await runMutation(() => api.moveOutlineNode(input), '提纲层级与顺序已保存。')
+    if (!draggedNodeId || !target) return
+    const input = {
+      nodeId: draggedNodeId,
+      targetNodeId: target.nodeId,
+      placement: target.placement
+    }
+    if (await runMutation(() => api.moveOutlineNode(input), '提纲层级与顺序已保存。')) {
+      if (target.placement === 'inside') setCollapsedNodeIds(current => new Set([...current].filter(id => id !== target.nodeId)))
+      setSelectedNodeId(input.nodeId)
+    }
   }
 
   const deleteNode = async (): Promise<void> => {
@@ -210,6 +232,13 @@ export function OutlineView({
             <span>{snapshot.outlineNodes.length} 个章节节点</span>
           </div>
 
+          {lastRemoval && (
+            <div className="outline-undo" role="status">
+              <span>已移除「{indexes.nodesById.get(lastRemoval.link.outlineNodeId)?.title ?? '章节'}」中的卡片和使用说明</span>
+              <button type="button" className="button secondary compact" onClick={() => void undoRemoval()}>撤销移除</button>
+              <button type="button" className="button ghost compact" onClick={() => setRemovedLinks(current => current.slice(0, -1))}>关闭</button>
+            </div>
+          )}
           {flatNodes.map(({ node, depth, number }) => {
             const links = indexes.linksByNodeId.get(node.id) ?? []
             const childCount = childCountByNodeId.get(node.id) ?? 0
@@ -223,6 +252,7 @@ export function OutlineView({
                   targetPlacement ? `drop-${targetPlacement}` : ''
                 }`}
                 key={node.id}
+                data-outline-node={node.id}
                 style={{ '--outline-depth': depth } as React.CSSProperties}
                 onDragStart={(event) => {
                   if (!(event.target instanceof Element) || !event.target.closest('.outline-grip')) { event.preventDefault(); return }
@@ -236,16 +266,11 @@ export function OutlineView({
                 }}
                 onDragOver={(event) => {
                   event.preventDefault()
-                  if (!draggedNodeId || draggedNodeId === node.id) return
-                  const rect = (event.currentTarget.querySelector('.outline-node-main') ?? event.currentTarget).getBoundingClientRect()
-                  const ratio = (event.clientY - rect.top) / rect.height
-                  const placement: OutlinePlacement =
-                    ratio < 0.26 ? 'before' : ratio > 0.74 ? 'after' : 'inside'
-                  setDropTarget({ nodeId: node.id, placement })
+                  setDropTarget(dropAt(event, node.id, draggedNodeId))
                 }}
                 onDrop={(event) => {
                   event.preventDefault()
-                  void moveNode()
+                  void moveNode(dropAt(event, node.id, draggedNodeId))
                 }}
               >
                 <div className="outline-node-main" onClick={() => setSelectedNodeId(node.id)}>
@@ -378,12 +403,7 @@ export function OutlineView({
                             <button
                               className="danger-text"
                               type="button"
-                              onClick={() =>
-                                void runMutation(
-                                  () => api.removeOutlineLink(link.id),
-                                  '已从本章节移除；原卡片未被删除。'
-                                )
-                              }
+                              onClick={() => void removeLink(link, linkIndex)}
                               title="只移除章节关联"
                             >
                               <Unlink size={12} />
@@ -521,13 +541,7 @@ export function OutlineView({
           card={viewingCard}
           researchRoles={snapshot.researchRoles}
           availableTags={[...new Set(snapshot.cards.flatMap((card) => card.tags))]}
-          outlineUsages={snapshot.outlineLinks
-            .filter((link) => link.projectCardId === viewingCard.id)
-            .map((link) => ({
-              linkId: link.id,
-              nodeTitle: snapshot.outlineNodes.find((node) => node.id === link.outlineNodeId)?.title ?? '未知章节',
-              note: link.note
-            }))}
+          outline={snapshot}
           onSave={saveViewingCard}
           onClose={() => setViewingCard(null)}
           onOpenSource={() => { setViewingCard(null); onOpenSource(viewingCard.documentId, viewingCard.pdfPage, viewingCard.locatorJson, viewingCard.sourceHash) }}
@@ -538,6 +552,13 @@ export function OutlineView({
           projectId={snapshot.currentProjectId}
           state={nodeDialog}
           runMutation={runMutation}
+          onCreated={(id, parentId) => {
+            if (parentId) setCollapsedNodeIds(current => new Set([...current].filter(value => value !== parentId)))
+            setSelectedNodeId(id)
+            requestAnimationFrame(() => layoutRef.current?.querySelector<HTMLElement>(
+              '[data-outline-node="' + CSS.escape(id) + '"]'
+            )?.scrollIntoView({ block: 'nearest' }))
+          }}
           onClose={() => setNodeDialog(null)}
         />
       ) : null}
@@ -617,6 +638,7 @@ function OutlineLinkNoteDialog({
 }
 
 interface OutlineNodeDialogProps {
+  onCreated: (id: string, parentId: string | null) => void
   projectId: string | null
   state: { mode: 'new'; parentId: string | null } | { mode: 'edit'; node: OutlineNode }
   runMutation: RunMutation
@@ -624,6 +646,7 @@ interface OutlineNodeDialogProps {
 }
 
 function OutlineNodeDialog({
+  onCreated,
   projectId,
   state,
   runMutation,
@@ -651,10 +674,12 @@ function OutlineNodeDialog({
         parentId: state.parentId,
         title
       }
+      let id = ''
       succeeded = await runMutation(
-        () => api.createOutlineNode(input),
+        async () => { id = await api.createOutlineNode(input) },
         state.parentId ? '子章节已创建。' : '一级章节已创建。'
       )
+      if (succeeded && id) onCreated(id, state.parentId)
     } else {
       const input: UpdateOutlineNodeInput = {
         nodeId: state.node.id,

@@ -162,7 +162,7 @@ pub struct OutlineNode {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutlineCardLink {
     pub id: String,
@@ -538,6 +538,7 @@ pub struct UpdateReadingNoteInput {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCardInput {
+    pub expected_updated_at: Option<String>,
     pub card_id: String,
     pub display_text: String,
     pub print_page_override: Option<String>,

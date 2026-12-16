@@ -1226,6 +1226,17 @@ pub async fn link_card_to_outline(
 }
 
 #[tauri::command]
+pub async fn restore_outline_link(
+    link: crate::models::OutlineCardLink,
+    index: usize,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    state
+        .run_repository(move |repository| repository.restore_outline_link(link, index))
+        .await
+}
+
+#[tauri::command]
 pub async fn remove_outline_link(link_id: String, state: State<'_, AppState>) -> AppResult<()> {
     state
         .run_repository(move |repository| repository.remove_outline_link(&link_id))

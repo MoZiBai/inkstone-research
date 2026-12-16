@@ -3129,6 +3129,29 @@ body.reading-panel-resizing * {
   margin: 0 auto;
 }
 
+.outline-undo {
+  display: flex;
+  position: sticky;
+  z-index: 3;
+  top: 6px;
+  gap: 8px;
+  align-items: center;
+  background: #faf7ee;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+  padding: 8px 10px;
+  font-size: calc(13px + var(--font-delta));
+}
+
+.outline-undo > span {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .outline-paper {
   min-width: 0;
   padding: 25px 26px 38px;

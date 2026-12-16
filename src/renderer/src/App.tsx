@@ -43,7 +43,7 @@ import type {
   WorkspaceSnapshot,
   WorkspaceSection
 } from '@shared/types'
-import { ConfirmDialog, Modal } from './components/Modal'
+import { ConfirmDialog, Modal, SavingContext } from './components/Modal'
 import { ContextMenu } from './components/ContextMenu'
 import { CloseApplicationDialog } from './components/CloseApplicationDialog'
 import { CardEditDialog } from './components/CardEditDialog'
@@ -88,6 +88,7 @@ export default function App(): React.JSX.Element {
   const [initialLoading, setInitialLoading] = useState(true)
   const [mutating, setMutating] = useState(false)
   const [fatalError, setFatalError] = useState<string | null>(null)
+  const needsFullRefresh = useRef(false)
   const [toast, setToast] = useState<{ message: string; kind: NoticeKind } | null>(null)
   const [projectDialogMode, setProjectDialogMode] = useState<'create' | 'edit' | null>(null)
   const [showProjectActions, setShowProjectActions] = useState(false)
@@ -139,15 +140,18 @@ export default function App(): React.JSX.Element {
 
   const loadWorkspace = useCallback(async (projectId?: string, sections?: WorkspaceSection[]): Promise<boolean> => {
     const sequence = ++refreshSequence.current
+    if (needsFullRefresh.current) sections = undefined
     try {
       const next = await api.getWorkspace(projectId, sections)
       if (sequence !== refreshSequence.current) return false
       setSnapshot((previous) => mergeWorkspace(previous, next, sections))
       if (next.currentProjectId) writePreference('inkstone:last-project', next.currentProjectId)
+      needsFullRefresh.current = false
       setFatalError(null)
       return true
     } catch (error) {
       if (sequence !== refreshSequence.current) return false
+      needsFullRefresh.current = true
       setFatalError(normalizeError(error))
       return false
     } finally {
@@ -225,8 +229,13 @@ export default function App(): React.JSX.Element {
       mutationLock.current = true
       setMutating(true)
       try {
+        if (needsFullRefresh.current && !(await loadWorkspace(snapshot?.currentProjectId ?? undefined))) {
+          notify('仍无法刷新资料库。已保留你的输入，请稍后重试。', 'error')
+          return false
+        }
         await action()
-        const refreshed = await loadWorkspace(projectId ?? snapshot?.currentProjectId ?? undefined, consumeWorkspaceChanges())
+        const target = typeof projectId === 'function' ? projectId() : projectId
+        const refreshed = await loadWorkspace(target ?? snapshot?.currentProjectId ?? undefined, consumeWorkspaceChanges())
         if (refreshed) notify(successMessage)
         else notify('修改已保存，但界面刷新失败。请重试刷新，无需重复提交。', 'warning')
         return true
@@ -539,6 +548,7 @@ export default function App(): React.JSX.Element {
   }
 
   return (
+    <SavingContext.Provider value={mutating}>
     <div
       className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}
       onContextMenu={(event) => {
@@ -985,6 +995,7 @@ export default function App(): React.JSX.Element {
       {searchCard && snapshot ? (
         <CardEditDialog
           card={searchCard}
+          outline={snapshot}
           researchRoles={snapshot.researchRoles}
           availableTags={[...new Set(snapshot.cards.flatMap((card) => card.tags))]}
           onClose={() => setSearchCardId(null)}
@@ -1017,10 +1028,12 @@ export default function App(): React.JSX.Element {
               async () => {
                 newProjectId = await api.createProject({ name, description, color })
               },
-              '新阅读项目已创建。'
+              '新阅读项目已创建。',
+              () => newProjectId
             )
             if (succeeded && newProjectId) {
-              await loadWorkspace(newProjectId)
+              setReadingRequest(null)
+              setFocusCardId(null)
               setProjectDialogMode(null)
               setActiveView('reading')
             }
@@ -1135,6 +1148,7 @@ export default function App(): React.JSX.Element {
       </div>
       {mutating ? <div className="mutation-line" /> : null}
     </div>
+    </SavingContext.Provider>
   )
 }
 

@@ -1579,7 +1579,7 @@ export function ReadingView({
           placement="reading"
           researchRoles={snapshot.researchRoles}
           availableTags={[...new Set(snapshot.cards.flatMap((card) => card.tags))]}
-          outlineUsages={snapshot.outlineLinks.filter((link) => link.projectCardId === editingCard.id).map((link) => ({ linkId: link.id, nodeTitle: snapshot.outlineNodes.find((node) => node.id === link.outlineNodeId)?.title ?? '未命名章节', note: link.note }))}
+          outline={snapshot}
           onSave={async (input) => { if (await runMutation(() => api.updateCard(input), '卡片已保存。')) setEditingCard(null) }}
           onClose={() => setEditingCard(null)}
           onOpenSource={() => { focusDocumentLocation(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson, editingCard.sourceHash); setEditingCard(null) }}

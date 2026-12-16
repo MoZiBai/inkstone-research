@@ -126,7 +126,13 @@ it('copies all outline levels and ordered evidence, including shared and exclude
     { id: 'link3', outlineNodeId: 'child', projectCardId: 'card-0', note: '同一材料用于子节', sortOrder: 1000, createdAt: '' }
   ]
   const before = JSON.stringify(snapshot)
+  const detail = renderToStaticMarkup(<CardEditDialog card={snapshot.cards[0]!} outline={snapshot}
+    researchRoles={[]} onSave={async () => undefined} onClose={() => undefined} />)
+  expect(detail).toContain('开篇 / 子章节')
+  expect(detail).toContain('同一材料用于子节')
   const result = outlineToMarkdown(snapshot)
+  expect(result).toContain('**摘录（已校订）**')
+  expect(result).toContain('**原文摘录**')
   expect(result).toContain('# 阅读主题')
   expect(result).toContain('## 1 开篇')
   expect(result).toContain('### 1.1 子章节')

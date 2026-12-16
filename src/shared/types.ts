@@ -416,6 +416,7 @@ export interface UpdateReadingNoteInput {
 }
 
 export interface UpdateCardInput {
+  expectedUpdatedAt?: string
   cardId: string
   displayText: string
   printPageOverride?: string | null
@@ -542,5 +543,6 @@ export interface InkstoneApi {
   linkCardToOutline: (nodeId: string, cardId: string) => Promise<string>
   updateOutlineCardLink: (input: UpdateOutlineCardLinkInput) => Promise<void>
   removeOutlineLink: (linkId: string) => Promise<void>
+  restoreOutlineLink: (link: OutlineCardLink, index: number) => Promise<void>
   moveOutlineCard: (linkId: string, direction: -1 | 1) => Promise<void>
 }

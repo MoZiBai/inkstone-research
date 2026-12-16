@@ -149,6 +149,7 @@ pub fn run() {
             commands::link_card_to_outline,
             commands::update_outline_card_link,
             commands::remove_outline_link,
+            commands::restore_outline_link,
             commands::move_outline_card
         ])
         .run(tauri::generate_context!())

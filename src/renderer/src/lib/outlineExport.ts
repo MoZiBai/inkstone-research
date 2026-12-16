@@ -18,7 +18,7 @@ export function outlineToMarkdown(snapshot: WorkspaceSnapshot): string {
       if (!card) continue
       lines.push('---', '')
       if (card.comment.trim()) lines.push('**我的笔记**', '', card.comment, '')
-      lines.push('**原文摘录**', '', ...card.displayText.split(/\r?\n/).map((line) => `> ${line}`), '')
+      lines.push(card.rawText === card.displayText ? '**原文摘录**' : '**摘录（已校订）**', '', ...card.displayText.split(/\r?\n/).map((line) => `> ${line}`), '')
       const source = [card.documentTitle, card.documentAuthors, card.documentYear?.toString(),
         card.printPage ? `印刷第 ${card.printPage} 页` : '', card.pdfPage ? `PDF 第 ${card.pdfPage} 页` : ''].filter(Boolean)
       lines.push(`来源：${source.map((part) => headingText(part as string)).join(' · ')}`, '')

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { ProjectCardView, ResearchRole, UpdateCardInput } from '@shared/types'
+import { useMemo, useState } from 'react'
+import type { ProjectCardView, ResearchRole, UpdateCardInput, WorkspaceSnapshot } from '@shared/types'
+import { cardOutlineUsages } from '../lib/workspaceCollections'
 import { Modal } from './Modal'
 import { TagInput } from './TagInput'
 import { joinTagDraft, parseTags } from '../lib/tags'
@@ -8,7 +9,7 @@ interface CardEditDialogProps {
   card: ProjectCardView
   researchRoles: ResearchRole[]
   availableTags?: string[]
-  outlineUsages?: Array<{ linkId: string; nodeTitle: string; note: string }>
+  outline?: Pick<WorkspaceSnapshot, 'outlineLinks' | 'outlineNodes'>
   onSave: (input: UpdateCardInput) => Promise<void>
   onClose: () => void
   onOpenSource?: () => void
@@ -25,7 +26,7 @@ export function CardEditDialog({
   card,
   researchRoles,
   availableTags = [],
-  outlineUsages = [],
+  outline,
   onSave,
   onClose,
   onOpenSource,
@@ -39,13 +40,10 @@ export function CardEditDialog({
   )
   const [tags, setTags] = useState(joinTagDraft(card.tags))
 
-  useEffect(() => {
-    setDisplayText(card.displayText)
-    setPrintPageOverride(card.printPageOverride ?? '')
-    setComment(card.comment)
-    setSelectedRoleIds(new Set(card.researchRoles.map((role) => role.id)))
-    setTags(joinTagDraft(card.tags))
-  }, [card])
+  const [saving, setSaving] = useState(false)
+  const [original] = useState(card)
+  const outlineUsages = useMemo(() => outline ? cardOutlineUsages(outline, card.id) : [],
+    [outline?.outlineLinks, outline?.outlineNodes, card.id])
 
   const visibleRoles = useMemo(
     () => researchRoles.filter((role) => !role.isArchived || selectedRoleIds.has(role.id)),
@@ -61,14 +59,18 @@ export function CardEditDialog({
 
   const submit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault()
-    await onSave({
-      cardId: card.id,
-      displayText,
-      printPageOverride,
-      comment,
-      researchRoleIds: Array.from(selectedRoleIds),
-      tags: parseTags(tags)
-    })
+    if (saving) return
+    setSaving(true)
+    try {
+      await onSave({
+        cardId: original.id, expectedUpdatedAt: original.updatedAt,
+        displayText, printPageOverride, comment,
+        researchRoleIds: Array.from(selectedRoleIds),
+        tags: parseTags(tags)
+      })
+    } finally {
+      setSaving(false)
+    }
   }
 
   const toggleRole = (roleId: string): void => {
@@ -89,7 +91,7 @@ export function CardEditDialog({
       placement={placement}
       hasUnsavedChanges={hasUnsavedChanges}
     >
-      <form onSubmit={submit}>
+      <form onSubmit={submit} inert={saving}>
         <div className="card-detail-origin-row">
           <span className={`soft-pill origin-${card.originKind}`}>{originLabels[card.originKind]}</span>
           <span>PDF 第 {card.pdfPage ?? '—'} 页</span>
@@ -97,6 +99,8 @@ export function CardEditDialog({
         <label className="field">
           <span>我的笔记</span>
           <textarea
+            disabled={saving}
+            data-initial-focus
             rows={5}
             value={comment}
             onChange={(event) => setComment(event.target.value)}
@@ -104,7 +108,7 @@ export function CardEditDialog({
           />
         </label>
         <label className="field excerpt-text-editor">
-          <span>卡片摘录文字 <small>修改不会改变原始选区和 PDF 定位</small></span>
+          <span>卡片摘录文字 {displayText !== card.rawText ? '· 已校订' : ''} <small>修改不会改变原始选区和 PDF 定位</small></span>
           <textarea
             required
             rows={5}
@@ -208,8 +212,8 @@ export function CardEditDialog({
           <button className="button ghost" type="button" data-modal-close>
             取消
           </button>
-          <button className="button primary" type="submit">
-            保存修改
+          <button className="button primary" type="submit" disabled={saving}>
+            {saving ? '正在保存…' : '保存修改'}
           </button>
         </div>
       </form>

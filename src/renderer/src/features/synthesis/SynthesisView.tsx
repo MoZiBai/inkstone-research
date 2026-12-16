@@ -140,12 +140,23 @@ export function SynthesisView({
     if (query) setQuery('')
     if (deferredQuery) return
     const focusedCard = snapshot.cards.find((card) => card.id === focusCardId)
-    if (focusedCard?.synthesisState === 'active') {
+    if (!focusedCard) { onFocusHandled(); return }
+    if (mode !== focusedCard.synthesisState) {
+      setMode(focusedCard.synthesisState)
+      setSelectedCardIds(new Set())
+      return
+    }
+    if (focusedCard.synthesisState === 'excluded') {
+      const index = visibleExcludedCards.findIndex(card => card.id === focusCardId)
+      setExcludedLimit(limit => Math.max(limit, index + 1))
+    } else {
       const focusedCategoryId =
         focusedCard.categoryId ??
         snapshot.categories.find((category) => category.isDefault)?.id ??
         null
       if (focusedCategoryId) {
+        const index = cardsByCategory.get(focusedCategoryId)?.findIndex(card => card.id === focusCardId) ?? -1
+        setCardLimits(limits => (limits[focusedCategoryId] ?? 50) > index ? limits : { ...limits, [focusedCategoryId]: index + 1 })
         setCollapsedCategoryIds((current) => {
           if (!current.has(focusedCategoryId)) return current
           const next = new Set(current)
@@ -161,7 +172,7 @@ export function SynthesisView({
       }
     }
     const timeout = window.setTimeout(() => {
-      const element = document.querySelector<HTMLElement>(`[data-synthesis-card="${focusCardId}"]`)
+      const element = document.querySelector<HTMLElement>(`[data-synthesis-card="${CSS.escape(focusCardId)}"]`)
       if (element) {
         element.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' })
         element.classList.add('focus-pulse')
@@ -170,7 +181,7 @@ export function SynthesisView({
       onFocusHandled()
     }, 80)
     return () => window.clearTimeout(timeout)
-  }, [deferredQuery, focusCardId, mode, onFocusHandled, query, snapshot.cards, snapshot.categories])
+  }, [deferredQuery, focusCardId, mode, onFocusHandled, query, snapshot.cards, snapshot.categories, cardsByCategory, visibleExcludedCards])
 
   const moveCard = async (categoryId: string, explicitCardId?: string): Promise<void> => {
     const cardId = explicitCardId || draggedCardId
@@ -619,13 +630,7 @@ export function SynthesisView({
           card={editingCard}
           researchRoles={snapshot.researchRoles}
           availableTags={[...new Set(snapshot.cards.flatMap((card) => card.tags))]}
-          outlineUsages={snapshot.outlineLinks
-            .filter((link) => link.projectCardId === editingCard.id)
-            .map((link) => ({
-              linkId: link.id,
-              nodeTitle: snapshot.outlineNodes.find((node) => node.id === link.outlineNodeId)?.title ?? '未知章节',
-              note: link.note
-            }))}
+          outline={snapshot}
           onSave={saveCard}
           onClose={() => setEditingCard(null)}
           onOpenSource={() => { setEditingCard(null); onOpenSource(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson, editingCard.sourceHash) }}

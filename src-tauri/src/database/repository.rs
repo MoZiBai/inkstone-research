@@ -2160,19 +2160,28 @@ impl Repository {
 
         let now = timestamp();
         let transaction = self.connection.transaction()?;
-        let (project_id, clean_text): (String, String) = transaction
+        let (project_id, clean_text, current_updated_at): (String, String, String) = transaction
             .query_row(
                 r#"
-                SELECT pc.project_id, se.clean_text
+                SELECT pc.project_id, se.clean_text, pc.updated_at
                 FROM project_cards pc
                 JOIN source_excerpts se ON se.id = pc.excerpt_id
                 WHERE pc.id = ?1
                 "#,
                 params![input.card_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
             .ok_or_else(|| AppError::NotFound("卡片".into()))?;
+        if input
+            .expected_updated_at
+            .as_deref()
+            .is_some_and(|value| value != current_updated_at)
+        {
+            return Err(AppError::Validation(
+                "这张卡片已更新。请保留你的输入，重新打开卡片核对后再保存。".into(),
+            ));
+        }
         for role_id in &research_role_ids {
             let valid: i64 = transaction.query_row(
                 "SELECT EXISTS(SELECT 1 FROM research_roles WHERE id = ?1 AND project_id = ?2)",
@@ -2241,11 +2250,6 @@ impl Repository {
         if card_ids.is_empty() {
             return Err(AppError::Validation("请至少选择一张卡片。".into()));
         }
-        if card_ids.len() > 5_000 {
-            return Err(AppError::Validation(
-                "单次最多批量处理 5000 张卡片。".into(),
-            ));
-        }
 
         let add_tags = normalize_tags(&input.add_tags)?;
         let remove_tags = normalize_tags(&input.remove_tags)?;
@@ -2277,68 +2281,7 @@ impl Repository {
             }
         }
 
-        for card_id in &card_ids {
-            let valid: i64 = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM project_cards WHERE id = ?1 AND project_id = ?2)",
-                params![card_id, input.project_id],
-                |row| row.get(0),
-            )?;
-            if valid != 1 {
-                return Err(AppError::Validation(
-                    "所选卡片包含不存在或不属于当前项目的记录。".into(),
-                ));
-            }
-        }
-
-        let now = timestamp();
-        for card_id in &card_ids {
-            if !add_tags.is_empty() || !remove_tags.is_empty() {
-                let existing_tags = {
-                    let mut statement = transaction.prepare(
-                        r#"
-                        SELECT t.name
-                        FROM project_card_tags pct
-                        JOIN tags t ON t.id = pct.tag_id
-                        WHERE pct.project_card_id = ?1
-                        "#,
-                    )?;
-                    let rows =
-                        statement.query_map(params![card_id], |row| row.get::<_, String>(0))?;
-                    rows.collect::<Result<BTreeSet<_>, _>>()?
-                };
-                let next_tags = existing_tags
-                    .difference(&remove_tags)
-                    .cloned()
-                    .chain(add_tags.iter().cloned())
-                    .collect::<BTreeSet<_>>();
-                if next_tags.len() > 24 {
-                    return Err(AppError::Validation(
-                        "批量添加后单张卡片不能超过 24 个标签。".into(),
-                    ));
-                }
-                transaction.execute(
-                    "DELETE FROM project_card_tags WHERE project_card_id = ?1",
-                    params![card_id],
-                )?;
-                write_card_tags(&transaction, &input.project_id, card_id, next_tags, &now)?;
-            }
-            if let Some(category_id) = input.category_id.as_deref() {
-                transaction.execute(
-                    "UPDATE project_cards SET category_id = ?1, synthesis_state = 'active', updated_at = ?2 WHERE id = ?3",
-                    params![category_id, now, card_id],
-                )?;
-            } else if let Some(state) = input.synthesis_state.as_deref() {
-                transaction.execute(
-                    "UPDATE project_cards SET synthesis_state = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![state, now, card_id],
-                )?;
-            } else if !add_tags.is_empty() || !remove_tags.is_empty() {
-                transaction.execute(
-                    "UPDATE project_cards SET updated_at = ?1 WHERE id = ?2",
-                    params![now, card_id],
-                )?;
-            }
-        }
+        apply_card_batch(&transaction, &input, &card_ids, &add_tags, &remove_tags)?;
         transaction.commit()?;
         Ok(card_ids.len())
     }
@@ -2837,6 +2780,30 @@ impl Repository {
         if changed == 0 {
             return Err(AppError::NotFound("章节卡片关联".into()));
         }
+        Ok(())
+    }
+
+    pub fn restore_outline_link(&mut self, link: OutlineCardLink, index: usize) -> AppResult<()> {
+        let transaction = self.connection.transaction()?;
+        let mut ids = {
+            let mut statement = transaction.prepare(
+                "SELECT id FROM outline_card_links WHERE outline_node_id=?1 ORDER BY sort_order, created_at")?;
+            let rows = statement.query_map([&link.outline_node_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let inserted = transaction.execute(
+            "INSERT OR IGNORE INTO outline_card_links(id,outline_node_id,project_card_id,note,sort_order,created_at)
+             SELECT ?1,n.id,c.id,?4,?5,?6 FROM outline_nodes n JOIN project_cards c ON n.project_id=c.project_id
+             WHERE n.id=?2 AND c.id=?3",
+            params![link.id,link.outline_node_id,link.project_card_id,link.note,link.sort_order,link.created_at])?;
+        if inserted == 0 {
+            return Err(AppError::Validation(
+                "章节或卡片已移除，或这张卡片已重新加入该章节。".into(),
+            ));
+        }
+        ids.insert(index.min(ids.len()), link.id);
+        write_outline_link_order(&transaction, &ids)?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -3445,6 +3412,70 @@ fn normalize_tags(tags: &[String]) -> AppResult<BTreeSet<String>> {
     Ok(normalized)
 }
 
+fn apply_card_batch(
+    tx: &Transaction<'_>,
+    input: &BatchUpdateCardsInput,
+    ids: &BTreeSet<String>,
+    add: &BTreeSet<String>,
+    remove: &BTreeSet<String>,
+) -> AppResult<()> {
+    // A temporary selection avoids SQLite's parameter limit and gives every
+    // statement, including validation and tag changes, the same scope.
+    tx.execute_batch("CREATE TEMP TABLE selected_cards (id TEXT PRIMARY KEY) WITHOUT ROWID;")?;
+    {
+        let mut insert = tx.prepare("INSERT INTO temp.selected_cards VALUES(?1)")?;
+        for id in ids {
+            insert.execute([id])?;
+        }
+    }
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM project_cards WHERE project_id=?1 AND id IN temp.selected_cards",
+        [&input.project_id],
+        |r| r.get(0),
+    )?;
+    if count != ids.len() as i64 {
+        return Err(AppError::Validation(
+            "所选卡片包含不存在或不属于当前项目的记录。".into(),
+        ));
+    }
+    let now = timestamp();
+    for name in remove {
+        tx.execute(
+            "DELETE FROM project_card_tags WHERE project_card_id IN temp.selected_cards
+               AND tag_id=(SELECT id FROM tags WHERE project_id=?1 AND name=?2)",
+            params![input.project_id, name],
+        )?;
+    }
+    for name in add {
+        tx.execute(
+            "INSERT INTO tags(id,project_id,name,created_at) VALUES(?1,?2,?3,?4)
+              ON CONFLICT(project_id,name) DO NOTHING",
+            params![Uuid::new_v4().to_string(), input.project_id, name, now],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO project_card_tags(project_card_id,tag_id)
+             SELECT c.id,t.id FROM temp.selected_cards c CROSS JOIN tags t WHERE t.project_id=?1 AND t.name=?2",
+            params![input.project_id,name])?;
+    }
+    if !add.is_empty() && tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_card_tags WHERE project_card_id IN temp.selected_cards
+         GROUP BY project_card_id HAVING count(*)>24)", [], |r|r.get::<_,bool>(0))? {
+        return Err(AppError::Validation("批量添加后单张卡片不能超过 24 个标签。".into()));
+    }
+    if input.category_id.is_some()
+        || input.synthesis_state.is_some()
+        || !add.is_empty()
+        || !remove.is_empty()
+    {
+        tx.execute("UPDATE project_cards SET category_id=COALESCE(?1,category_id),
+            synthesis_state=CASE WHEN ?1 IS NOT NULL THEN 'active' ELSE COALESCE(?2,synthesis_state) END,
+            updated_at=?3 WHERE id IN temp.selected_cards",
+            params![input.category_id,input.synthesis_state,now])?;
+    }
+    tx.execute_batch("DROP TABLE temp.selected_cards;")?;
+    Ok(())
+}
+
 fn write_card_tags(
     transaction: &Transaction<'_>,
     project_id: &str,
@@ -3870,6 +3901,48 @@ mod tests {
             .iter()
             .filter(|card| ["seed-card-1", "seed-card-4"].contains(&card.id.as_str()))
             .all(|card| card.synthesis_state == "excluded"));
+    }
+
+    #[test]
+    fn ten_thousand_cards_update_atomically_and_reject_stale_editors() -> AppResult<()> {
+        let mut repo = Repository::memory()?;
+        repo.connection.execute_batch(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<10000)
+             INSERT INTO source_excerpts(id,document_id,raw_text,clean_text,created_at)
+               SELECT 'bulk-'||n,'seed-document-space','原文','原文','now' FROM ids;
+             INSERT INTO project_cards(id,project_id,excerpt_id,created_at,updated_at)
+               SELECT id,'seed-project-tombs',id,'now','old' FROM source_excerpts WHERE id LIKE 'bulk-%';"
+        )?;
+        let batch = |ids| BatchUpdateCardsInput {
+            project_id: "seed-project-tombs".into(),
+            card_ids: ids,
+            add_tags: vec!["待核实".into()],
+            remove_tags: vec![],
+            category_id: None,
+            synthesis_state: Some("excluded".into()),
+        };
+        let mut ids = (1..=10_000)
+            .map(|n| format!("bulk-{n}"))
+            .collect::<Vec<_>>();
+        ids.push("missing".into());
+        assert!(repo.batch_update_cards(batch(ids.clone())).is_err());
+        ids.pop();
+        assert_eq!(repo.batch_update_cards(batch(ids))?, 10_000);
+        let count:i64=repo.connection.query_row(
+            "SELECT COUNT(*) FROM project_cards c JOIN project_card_tags l ON l.project_card_id=c.id
+             JOIN tags t ON t.id=l.tag_id WHERE c.synthesis_state='excluded' AND t.name='待核实'",[],|r|r.get(0))?;
+        assert_eq!(count, 10_000);
+        let stale = UpdateCardInput {
+            expected_updated_at: Some("old".into()),
+            card_id: "bulk-5001".into(),
+            display_text: "旧摘录".into(),
+            comment: "旧输入".into(),
+            print_page_override: None,
+            tags: vec![],
+            research_role_ids: vec![],
+        };
+        assert!(repo.update_card(stale).is_err());
+        Ok(())
     }
 
     #[test]
@@ -4555,6 +4628,36 @@ mod tests {
     }
 
     #[test]
+    fn undo_outline_link_restores_note_and_position_without_overwriting_a_new_link() -> AppResult<()>
+    {
+        let mut repository = Repository::memory()?;
+        repository.link_card_to_outline("seed-outline-1", "seed-card-2")?;
+        repository.connection.execute(
+            "UPDATE outline_card_links SET note='不可丢失' WHERE id='seed-link-1'",
+            [],
+        )?;
+        let snapshot = repository.get_workspace(Some("seed-project-tombs"))?;
+        let link = snapshot
+            .outline_links
+            .iter()
+            .find(|l| l.id == "seed-link-1")
+            .unwrap()
+            .clone();
+        repository.remove_outline_link(&link.id)?;
+        repository.restore_outline_link(link.clone(), 0)?;
+        assert!(repository.restore_outline_link(link, 0).is_err());
+        let restored = repository.get_workspace(Some("seed-project-tombs"))?;
+        let first = restored
+            .outline_links
+            .iter()
+            .filter(|l| l.outline_node_id == "seed-outline-1")
+            .min_by_key(|l| l.sort_order)
+            .unwrap();
+        assert_eq!(first.note, "不可丢失");
+        Ok(())
+    }
+
+    #[test]
     fn removing_one_outline_link_keeps_other_links_and_card() {
         let mut repository = Repository::memory().expect("memory database");
         let second_link = repository
@@ -4705,6 +4808,7 @@ mod tests {
             .id;
         repository
             .update_card(UpdateCardInput {
+                expected_updated_at: None,
                 card_id: "seed-card-4".into(),
                 display_text: "重复举行的纪念活动使墓地空间获得了超出单次埋葬行为的社会记忆。"
                     .into(),
@@ -4790,6 +4894,7 @@ mod tests {
 
         repository
             .update_card(UpdateCardInput {
+                expected_updated_at: None,
                 card_id: "seed-card-1".into(),
                 display_text: "人工校正后的卡片显示文字".into(),
                 print_page_override: Some("103a".into()),

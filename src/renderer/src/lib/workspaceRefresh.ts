@@ -1,6 +1,7 @@
 import type { WorkspaceSection, WorkspaceSnapshot } from '@shared/types'
 
 const sectionsByCommand: Record<string, WorkspaceSection[]> = {
+  restore_outline_link: ['outlineLinks'],
   update_card: ['cards'], move_card: ['cards'], set_card_excluded: ['cards'], batch_update_cards: ['cards'],
   create_card_from_selection: ['cards', 'documents', 'pdfAnnotations', 'readingNotes'], delete_card: ['cards', 'documents', 'outlineLinks'],
   create_pdf_annotation: ['pdfAnnotations'], update_pdf_annotation: ['pdfAnnotations'], delete_pdf_annotation: ['pdfAnnotations'],
