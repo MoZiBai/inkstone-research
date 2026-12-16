@@ -324,6 +324,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v12_source_is_unchanged_and_its_positions_survive_import_and_reopen() -> AppResult<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-merge")
+            .join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&root)?;
+        let source = root.join("legacy.db");
+        let local = root.join("local.db");
+        let safety = root.join("before.db");
+        Repository::memory()?.export_database(&source)?;
+        Connection::open(&source)?.execute_batch(
+            "DROP INDEX idx_card_source_note;
+             ALTER TABLE project_cards DROP COLUMN source_note_id;
+             ALTER TABLE reading_notes DROP COLUMN source_hash;
+             ALTER TABLE reading_notes DROP COLUMN context_before;
+             ALTER TABLE reading_notes DROP COLUMN context_after;
+             ALTER TABLE pdf_annotations DROP COLUMN source_hash;
+             DROP TABLE document_versions;
+             DROP INDEX idx_pd_document;
+             PRAGMA user_version=12;
+             UPDATE documents SET file_hash='current-file',print_page_pdf_anchor=7,
+               print_page_number_anchor=1 WHERE id='seed-document-space';
+             UPDATE source_excerpts SET source_hash='previous-file' WHERE id='seed-excerpt-1';
+             INSERT INTO pdf_annotations
+               (id,project_id,document_id,kind,page_number,color,selected_text,locator_json,created_at,updated_at)
+               SELECT 'mark','seed-project-tombs',document_id,'highlight',pdf_page,'#ffe600',
+                 raw_text,locator_json,'a','b' FROM source_excerpts WHERE id='seed-excerpt-1';
+             INSERT INTO reading_notes
+               (id,project_id,document_id,kind,content,page_number,selected_text,locator_json,created_at,updated_at)
+               SELECT 'selection','seed-project-tombs',document_id,'critique','核对',pdf_page,
+                 raw_text,locator_json,'a','b' FROM source_excerpts WHERE id='seed-excerpt-1';
+             INSERT INTO reading_notes(id,project_id,document_id,kind,content,page_number,created_at,updated_at)
+               VALUES('page','seed-project-tombs','seed-document-space','insight','第 4 页',4,'a','b'),
+                     ('whole','seed-project-tombs','seed-document-space','insight','全文',NULL,'a','b');
+             UPDATE project_cards SET synthesis_state='excluded', text_override='校订'
+               WHERE id='seed-card-1';
+             UPDATE outline_card_links SET note='保留章节说明' WHERE id='seed-link-2';",
+        )?;
+        let original = fs::read(&source)?;
+        assert_eq!(backup_problem(&source), None);
+        {
+            let mut repo = Repository::open(&local)?;
+            let (plan, _) = repo.preview_database_import(&source, &root, false)?;
+            assert_eq!(plan.created_project_count, 2);
+            assert_eq!(plan.source_annotation_count, 1);
+            assert!(!repo.has_projects()?);
+            let (applied, _) = repo.apply_database_import(&source, &safety, false, false)?;
+            assert_eq!(applied.added_item_count, plan.added_item_count);
+        }
+        let repo = Repository::open(&local)?;
+        let db = &repo.connection;
+        let text = |sql| db.query_row(sql, [], |r| r.get::<_, String>(0));
+        assert_eq!(
+            text("SELECT source_hash FROM pdf_annotations WHERE id='mark'")?,
+            "previous-file"
+        );
+        assert_eq!(
+            text("SELECT source_hash FROM reading_notes WHERE id='selection'")?,
+            "previous-file"
+        );
+        assert_eq!(
+            text("SELECT source_hash FROM reading_notes WHERE id='page'")?,
+            "current-file"
+        );
+        assert_eq!(
+            text("SELECT COALESCE(source_hash, 'none') FROM reading_notes WHERE id='whole'")?,
+            "none"
+        );
+        assert_eq!(
+            text("SELECT note FROM outline_card_links WHERE id='seed-link-2'")?,
+            "保留章节说明"
+        );
+        assert_eq!(text("SELECT text_override FROM project_cards WHERE id='seed-card-1' AND synthesis_state='excluded'")?, "校订");
+        assert_eq!(text("SELECT title FROM documents WHERE id='seed-document-space' AND print_page_pdf_anchor=7 AND print_page_number_anchor=1")?, "从墓葬空间看社会关系的形成");
+        assert_eq!(
+            repo.preview_database_import(&source, &root, false)?
+                .0
+                .added_item_count,
+            0
+        );
+        assert_eq!(original, fs::read(&source)?);
+        drop(repo);
+        for file in [source, local, safety] {
+            fs::remove_file(file)?;
+        }
+        fs::remove_dir(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn merge_live_wal_resolves_nested_groups_and_keeps_editable_card_state() -> AppResult<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target/test-merge")

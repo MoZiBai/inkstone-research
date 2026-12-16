@@ -4,6 +4,73 @@ use std::{cell::RefCell, time::SystemTime};
 type Check = (u64, SystemTime, Option<String>);
 pub(super) type BackupChecks = RefCell<BTreeMap<String, Check>>;
 
+// Only expect columns available before upgrading the snapshot. Use the same
+// column list as the importer so an incomplete file cannot displace a good one.
+pub(super) fn validate_columns(db: &Connection, version: i64) -> AppResult<()> {
+    let mut columns = db.prepare(
+        "SELECT p.name FROM sqlite_schema s JOIN pragma_table_info(s.name) p
+          WHERE s.type='table' AND s.name=?1",
+    )?;
+    let mut check = |table: &str, expected: &[&str]| -> AppResult<()> {
+        let since = match table {
+            "pdf_annotations" => 2,
+            "reading_notes" => 4,
+            "app_metadata" => 6,
+            "research_roles" | "project_card_roles" => 7,
+            "backup_records" => 8,
+            "document_groups" => 9,
+            "document_versions" => 14,
+            _ => 1,
+        };
+        if version < since {
+            return Ok(());
+        }
+        let fields = columns
+            .query_map([table], |row| row.get::<_, String>(0))?
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        for &column in expected {
+            let introduced = match (table, column) {
+                (
+                    "documents",
+                    "journal" | "volume" | "issue" | "pages" | "doi" | "publisher" | "metadata_raw",
+                ) => 3,
+                ("project_documents", "removed_at") => 4,
+                ("project_cards", "text_override") => 5,
+                ("project_cards", "origin_kind") => 7,
+                ("project_documents", "group_id") => 9,
+                ("documents", "print_page_pdf_anchor" | "print_page_number_anchor")
+                | ("project_cards", "print_page_override") => 10,
+                ("project_cards", "source_note_id") => 13,
+                ("pdf_annotations", "source_hash")
+                | ("reading_notes", "source_hash" | "context_before" | "context_after") => 14,
+                _ => since,
+            };
+            if version >= introduced && !fields.contains(column) {
+                return Err(AppError::Validation(format!(
+                    "所选文件不是完整的砚台数据库（缺少 {table}.{column}）。"
+                )));
+            }
+        }
+        Ok(())
+    };
+    for spec in IMPORT_TABLES {
+        check(spec.table, spec.columns)?;
+    }
+    check("app_metadata", &["key", "value"])?;
+    check(
+        "backup_records",
+        &[
+            "id",
+            "path",
+            "kind",
+            "project_id",
+            "managed_directory",
+            "size_bytes",
+            "created_at",
+        ],
+    )
+}
+
 pub(super) fn backup_key(path: &Path) -> String {
     let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let value = resolved.to_string_lossy();
@@ -92,6 +159,36 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_tables_cannot_displace_a_working_backup() -> AppResult<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-backups")
+            .join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&root)?;
+        let mut repository = Repository::memory()?;
+        let snapshot = |n| root.join(format!("inkstone-before-scheduled-{n}.db"));
+        for n in 0..4 {
+            let path = snapshot(n);
+            repository.export_database(&path)?;
+            repository.record_backup(&path, "auto", None, Some(&root))?;
+        }
+        // A SQLite file can pass quick_check and still be unusable for importing.
+        Connection::open(snapshot(3))?
+            .execute_batch("ALTER TABLE reading_notes DROP COLUMN context_after;")?;
+        assert!(backup_problem(&snapshot(3)).is_some());
+        assert!(repository
+            .preview_database_import(&snapshot(3), &root, false)
+            .is_err());
+        let cleanup = repository.cleanup_automatic_backups(&root, None, Some(3))?;
+        assert_eq!(cleanup.deleted_count, 0);
+        assert!(snapshot(0).is_file());
+        for n in 0..4 {
+            fs::remove_file(snapshot(n))?;
+        }
+        fs::remove_dir(root)?;
+        Ok(())
+    }
 
     #[test]
     fn rotation_ignores_empty_broken_unowned_and_manually_exported_files() -> AppResult<()> {

@@ -3131,52 +3131,7 @@ fn validate_database_file(path: &Path) -> AppResult<Connection> {
             "数据库版本不受支持（版本 {version}，当前支持 1–{SCHEMA_VERSION}）。"
         )));
     }
-    let mut required_tables = vec![
-        "projects",
-        "documents",
-        "project_documents",
-        "source_excerpts",
-        "project_cards",
-        "tags",
-        "project_card_tags",
-        "synthesis_categories",
-        "outline_nodes",
-        "outline_card_links",
-    ];
-    if version >= 2 {
-        required_tables.push("pdf_annotations");
-    }
-    if version >= 4 {
-        required_tables.push("reading_notes");
-    }
-    if version >= 6 {
-        required_tables.push("app_metadata");
-    }
-    if version >= 7 {
-        required_tables.push("research_roles");
-        required_tables.push("project_card_roles");
-    }
-    if version >= 8 {
-        required_tables.push("backup_records");
-    }
-    if version >= 9 {
-        required_tables.push("document_groups");
-    }
-    if version >= 14 {
-        required_tables.push("document_versions");
-    }
-    for table in required_tables {
-        let exists: i64 = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
-            params![table],
-            |row| row.get(0),
-        )?;
-        if exists != 1 {
-            return Err(AppError::Validation(format!(
-                "所选文件不是完整的砚台数据库（缺少 {table}）。"
-            )));
-        }
-    }
+    backup::validate_columns(&connection, version)?;
     Ok(connection)
 }
 
