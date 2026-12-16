@@ -184,7 +184,7 @@ export function DatabaseTransferDialog({
                 </button>
               </div>
 
-              <p className="field-hint">保留规则适用于周期备份、主动备份和导入前安全备份；单独导出的文件不自动清理。</p>
+              <p className="field-hint">按可恢复的备份计算保留份数。单独导出、扫描发现、空白或未通过检查的文件不会自动清理。</p>
               <div className="backup-status-line">
                 <span>
                   {manager.settings.lastAutomaticBackupAt
@@ -204,7 +204,7 @@ export function DatabaseTransferDialog({
             <div className="backup-records-heading">
               <div>
                 <h4>备份记录</h4>
-                <span>{manager.records.filter((record) => record.isAvailable).length} 份文件存在 · {manager.records.filter((record) => !record.isAvailable).length} 份文件缺失 · 共 {formatBytes(manager.totalSizeBytes)}</span>
+                <span>{manager.records.filter((record) => record.isAvailable && !record.restoreProblem).length} 份可导入 · {manager.records.filter((record) => !record.isAvailable || record.restoreProblem).length} 份不可用 · 共 {formatBytes(manager.totalSizeBytes)}</span>
               </div>
             </div>
             <div className="backup-records-list">
@@ -217,14 +217,14 @@ export function DatabaseTransferDialog({
                     <strong title={record.path}>{fileName(record.path)}</strong>
                     <small>{formatDateTime(record.createdAt)} · {formatBytes(record.sizeBytes)}</small>
                   <details className="backup-file-location"><summary>文件位置</summary><code>{record.path}</code></details>
-                    {!record.isAvailable ? <em>文件已不在登记位置</em> : null}
+                    {!record.isAvailable ? <em>文件已不在登记位置</em> : record.restoreProblem ? <em>{record.restoreProblem}</em> : null}
                   </div>
                   <div className="backup-record-actions">
-                    <button className="button secondary compact" type="button" disabled={!record.isAvailable || allBusy} onClick={() => onImportBackup(record)}>导入此备份</button>
+                    <button className="button secondary compact" type="button" disabled={!record.isAvailable || !!record.restoreProblem || allBusy} onClick={() => onImportBackup(record)}>导入此备份</button>
                     <button className="button ghost compact" type="button" disabled={!record.isAvailable || allBusy} onClick={() => onRevealBackup(record.id)}>
                       <FolderOpen size={13} /> 定位
                     </button>
-                    {record.kind === 'auto' ? (
+                    {record.kind === 'auto' && record.managed ? (
                       <button className="button danger compact" type="button" disabled={allBusy} onClick={() => onDeleteBackup(record)}>
                         <Trash2 size={13} /> 删除
                       </button>

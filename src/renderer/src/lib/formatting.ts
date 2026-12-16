@@ -26,6 +26,7 @@ export function formatDateTime(value: string): string {
 
 export function backupKindLabel(record: BackupRecord): string {
   if (record.kind === 'auto') {
+    if (!record.managed) return '目录中发现'
     const name = fileName(record.path)
     if (name.includes('before-manual')) return '主动备份'
     if (name.includes('before-scheduled')) return '周期备份'

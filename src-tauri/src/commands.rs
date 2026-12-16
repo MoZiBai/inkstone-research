@@ -801,6 +801,9 @@ pub async fn update_backup_settings(
 }
 
 fn create_scheduled_backup(repository: &mut Repository, default_directory: &Path) -> AppResult<()> {
+    if !repository.has_projects()? {
+        return Ok(());
+    }
     let resolved = resolved_backup_directory(repository, default_directory)?;
     repository.register_automatic_backups_in_directory(&resolved.directory)?;
     let destination = resolved.directory.join(format!(
@@ -827,6 +830,9 @@ pub async fn create_backup_snapshot(state: State<'_, AppState>) -> AppResult<Bac
         let mut guard = repository
             .lock()
             .map_err(|_| AppError::Validation("本地数据库状态不可用，请重新启动应用。".into()))?;
+        if !guard.has_projects()? {
+            return Err(AppError::Validation("当前没有可备份的项目。".into()));
+        }
         let resolved = resolved_backup_directory(&guard, &default_directory)?;
         let destination = resolved.directory.join(format!(
             "inkstone-before-manual-{}-{}.db",

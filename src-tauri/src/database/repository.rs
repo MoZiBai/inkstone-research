@@ -27,15 +27,22 @@ use crate::models::{
 use super::schema::seed_database;
 use super::schema::{migrate_database, SCHEMA_VERSION};
 
+mod backup;
+use backup::{backup_key, backup_problem, BackupChecks};
+
 pub struct Repository {
     connection: Connection,
+    backup_checks: BackupChecks,
 }
 
 impl Repository {
     pub fn open(path: &Path) -> AppResult<Self> {
         let mut connection = Connection::open(path)?;
         migrate_database(&mut connection)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            backup_checks: Default::default(),
+        })
     }
 
     #[cfg(test)]
@@ -50,7 +57,10 @@ impl Repository {
         let mut connection = Connection::open_in_memory()?;
         migrate_database(&mut connection)?;
         seed_database(&mut connection)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            backup_checks: Default::default(),
+        })
     }
 
     pub fn get_workspace(
@@ -1340,6 +1350,11 @@ impl Repository {
         project_id: Option<&str>,
         managed_directory: Option<&Path>,
     ) -> AppResult<()> {
+        if kind == "auto" && managed_directory.is_none() {
+            return Err(AppError::Validation(
+                "自动安全备份缺少受管理的备份目录。".into(),
+            ));
+        }
         self.record_backup_at(path, kind, project_id, managed_directory, &timestamp())
     }
 
@@ -1354,17 +1369,29 @@ impl Repository {
         if !["auto", "full", "project"].contains(&kind) {
             return Err(AppError::Validation("备份类型无效。".into()));
         }
-        if kind == "auto" && managed_directory.is_none() {
-            return Err(AppError::Validation(
-                "自动安全备份缺少受管理的备份目录。".into(),
-            ));
-        }
-        let metadata = fs::metadata(path)?;
+        let path = path.canonicalize()?;
+        let metadata = fs::metadata(&path)?;
         if !metadata.is_file() {
             return Err(AppError::Validation("备份记录指向的不是文件。".into()));
         }
         let size_bytes = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
-        self.connection.execute(
+        let key = backup_key(&path);
+        self.backup_checks.borrow_mut().remove(&key);
+        let transaction = self.connection.transaction()?;
+        for (id, previous, previous_kind) in backup::registered_paths(&transaction)? {
+            if backup_key(&previous) != key {
+                continue;
+            }
+            if previous_kind != "auto" && kind == "auto" {
+                return Err(AppError::Validation(
+                    "此文件已登记为手动导出，无法改为自动备份。".into(),
+                ));
+            }
+            if previous != path {
+                transaction.execute("DELETE FROM backup_records WHERE id = ?1", [id])?;
+            }
+        }
+        transaction.execute(
             r#"
             INSERT INTO backup_records
               (id, path, kind, project_id, managed_directory, size_bytes, created_at)
@@ -1386,12 +1413,17 @@ impl Repository {
                 created_at
             ],
         )?;
+        transaction.commit()?;
         Ok(())
     }
 
     pub fn register_automatic_backups_in_directory(&mut self, directory: &Path) -> AppResult<i64> {
         let canonical_directory = directory.canonicalize()?;
         let mut registered = 0_i64;
+        let mut known = backup::registered_paths(&self.connection)?
+            .into_iter()
+            .map(|(_, path, _)| backup_key(&path))
+            .collect::<BTreeSet<_>>();
         for entry in fs::read_dir(&canonical_directory)? {
             let Ok(entry) = entry else { continue };
             let path = entry.path();
@@ -1402,13 +1434,8 @@ impl Repository {
             ) else {
                 continue;
             };
-            let path_value = validated.to_string_lossy().into_owned();
-            let exists: i64 = self.connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM backup_records WHERE path = ?1)",
-                params![path_value],
-                |row| row.get(0),
-            )?;
-            if exists == 1 || validate_database_file(&validated).is_err() {
+            if !known.insert(backup_key(&validated)) || validate_database_file(&validated).is_err()
+            {
                 continue;
             }
             let created_at = fs::metadata(&validated)
@@ -1420,7 +1447,7 @@ impl Repository {
                 &validated,
                 "auto",
                 None,
-                Some(&canonical_directory),
+                None, // A matching name does not establish permission to delete a file.
                 &created_at,
             )?;
             registered += 1;
@@ -1466,9 +1493,9 @@ impl Repository {
     pub fn backup_records(&self) -> AppResult<Vec<BackupRecord>> {
         let mut statement = self.connection.prepare(
             r#"
-            SELECT id, path, kind, project_id, size_bytes, created_at
+            SELECT id, path, kind, project_id, size_bytes, created_at, managed_directory IS NOT NULL
             FROM backup_records
-            ORDER BY created_at DESC
+            ORDER BY kind = 'auto', managed_directory IS NOT NULL, created_at DESC, rowid DESC
             "#,
         )?;
         let rows = statement.query_map([], |row| {
@@ -1485,9 +1512,28 @@ impl Repository {
                 size_bytes: current_size.unwrap_or_else(|| row.get(4).unwrap_or(0)),
                 created_at: row.get(5)?,
                 is_available: current_size.is_some(),
+                managed: row.get(6)?,
+                restore_problem: None,
             })
         })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut seen = BTreeSet::new();
+        let mut records = Vec::new();
+        for row in rows {
+            let mut record = row?;
+            let path = Path::new(&record.path);
+            if !seen.insert(backup_key(path)) {
+                continue;
+            }
+            if record.is_available {
+                record.restore_problem = self.cached_backup_problem(path);
+            }
+            records.push(record);
+        }
+        records.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        self.backup_checks
+            .borrow_mut()
+            .retain(|key, _| seen.contains(key));
+        Ok(records)
     }
 
     pub fn backup_record_path(&self, backup_id: &str) -> AppResult<PathBuf> {
@@ -1523,7 +1569,12 @@ impl Repository {
             )
             .optional()?
             .ok_or_else(|| AppError::NotFound("备份记录".into()))?;
-        if record.1 != "auto" {
+        if record.1 != "auto"
+            || record.2.is_none()
+            || self
+                .protected_backup_paths()?
+                .contains(&backup_key(Path::new(&record.0)))
+        {
             return Err(AppError::Validation(
                 "只能在此处删除砚台自动创建的安全备份。".into(),
             ));
@@ -1560,8 +1611,8 @@ impl Repository {
                 r#"
                 SELECT id, path, managed_directory, size_bytes, created_at
                 FROM backup_records
-                WHERE kind = 'auto'
-                ORDER BY created_at DESC
+                WHERE kind = 'auto' AND managed_directory IS NOT NULL
+                ORDER BY created_at DESC, rowid DESC
                 "#,
             )?;
             let rows = statement.query_map([], |row| {
@@ -1578,6 +1629,10 @@ impl Repository {
         let cutoff = retention_days.map(|days| Utc::now() - ChronoDuration::days(days));
         let canonical_directory = directory.canonicalize()?;
         let mut valid_index = 0_usize;
+        let mut seen = self.protected_backup_paths()?;
+        if records.len() <= retention_count.unwrap_or(3) as usize {
+            return Ok(BackupCleanupResult::default());
+        }
         let mut result = BackupCleanupResult::default();
         let mut failure_reasons = Vec::new();
         for (id, path_value, managed_directory, stored_size, created_at) in records {
@@ -1629,6 +1684,11 @@ impl Repository {
                     continue;
                 }
             };
+            // Revalidate at rotation time. Never rely on the UI's metadata cache
+            // when deciding whether an older, usable snapshot can be removed.
+            if !seen.insert(backup_key(&validated)) || backup_problem(&validated).is_some() {
+                continue;
+            }
             valid_index += 1;
             let should_delete = if let Some(retention_count) = retention_count {
                 valid_index > retention_count as usize
@@ -2982,6 +3042,11 @@ fn validated_automatic_backup_path(
         }
     }
     let canonical_path = path.canonicalize()?;
+    if path.symlink_metadata()?.file_type().is_symlink() {
+        return Err(AppError::Validation(
+            "备份文件为链接，不参与自动清理。".into(),
+        ));
+    }
     if canonical_path.parent() != Some(canonical_directory.as_path()) || !canonical_path.is_file() {
         return Err(AppError::Validation(
             "自动备份文件不在登记的受管理目录中。".into(),
@@ -3354,7 +3419,7 @@ fn merge_database_copy(destination: &mut Connection, source: &Path) -> AppResult
     detach_result
 }
 
-fn validate_database_file(path: &Path) -> AppResult<()> {
+fn validate_database_file(path: &Path) -> AppResult<Connection> {
     if !path.is_file() {
         return Err(AppError::Validation("选择的数据库备份不存在。".into()));
     }
@@ -3377,6 +3442,8 @@ fn validate_database_file(path: &Path) -> AppResult<()> {
         "project_documents",
         "source_excerpts",
         "project_cards",
+        "tags",
+        "project_card_tags",
         "synthesis_categories",
         "outline_nodes",
         "outline_card_links",
@@ -3412,7 +3479,7 @@ fn validate_database_file(path: &Path) -> AppResult<()> {
             )));
         }
     }
-    Ok(())
+    Ok(connection)
 }
 
 fn ensure_foreign_keys_are_valid(connection: &Connection) -> AppResult<()> {
@@ -5880,7 +5947,9 @@ mod tests {
                 index + 1,
                 index
             ));
-            fs::write(&path, vec![index as u8; 10 + index]).expect("write automatic backup");
+            repository
+                .export_database(&path)
+                .expect("write automatic backup");
             repository
                 .record_backup(&path, "auto", None, Some(&current_directory))
                 .expect("record automatic backup");
@@ -5890,7 +5959,7 @@ mod tests {
                     "UPDATE backup_records SET created_at = ?1 WHERE path = ?2",
                     params![
                         (Utc::now() - ChronoDuration::days(age_days)).to_rfc3339(),
-                        path.to_string_lossy()
+                        path.canonicalize().unwrap().to_string_lossy()
                     ],
                 )
                 .expect("age automatic backup record");
@@ -5908,7 +5977,7 @@ mod tests {
                 "UPDATE backup_records SET created_at = ?1 WHERE path = ?2",
                 params![
                     (Utc::now() - ChronoDuration::days(120)).to_rfc3339(),
-                    manual_path.to_string_lossy()
+                    manual_path.canonicalize().unwrap().to_string_lossy()
                 ],
             )
             .expect("age manual export record");
@@ -5924,7 +5993,7 @@ mod tests {
                 "UPDATE backup_records SET created_at = ?1 WHERE path = ?2",
                 params![
                     (Utc::now() - ChronoDuration::days(130)).to_rfc3339(),
-                    outside_path.to_string_lossy()
+                    outside_path.canonicalize().unwrap().to_string_lossy()
                 ],
             )
             .expect("age outside automatic backup record");
@@ -5933,12 +6002,16 @@ mod tests {
         fs::write(&pdf_path, b"%PDF-1.4\nnot part of database backups\n")
             .expect("write unrelated PDF");
 
+        let expected_bytes: i64 = automatic_paths[3..]
+            .iter()
+            .map(|p| p.metadata().unwrap().len() as i64)
+            .sum();
         let cleanup = repository
             .cleanup_automatic_backups(&current_directory, Some(30), None)
             .expect("cleanup automatic backups");
 
         assert_eq!(cleanup.deleted_count, 2);
-        assert_eq!(cleanup.freed_bytes, 13 + 14);
+        assert_eq!(cleanup.freed_bytes, expected_bytes);
         assert_eq!(cleanup.failed_count, 1);
         assert!(automatic_paths[0].is_file());
         assert!(automatic_paths[1].is_file());
@@ -6001,7 +6074,9 @@ mod tests {
             let path = root.join(format!(
                 "inkstone-before-manual-20260831-12000{index}-count.db"
             ));
-            fs::write(&path, vec![index as u8; 20 + index]).expect("write count backup");
+            repository
+                .export_database(&path)
+                .expect("write count backup");
             repository
                 .record_backup(&path, "auto", None, Some(&root))
                 .expect("record count backup");

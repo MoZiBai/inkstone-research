@@ -374,6 +374,8 @@ pub struct BackupRecord {
     pub size_bytes: i64,
     pub created_at: String,
     pub is_available: bool,
+    pub managed: bool,
+    pub restore_problem: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

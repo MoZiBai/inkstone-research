@@ -300,6 +300,8 @@ export interface BackupRecord {
   sizeBytes: number
   createdAt: string
   isAvailable: boolean
+  managed: boolean
+  restoreProblem: string | null
 }
 
 export interface BackupSettings {
