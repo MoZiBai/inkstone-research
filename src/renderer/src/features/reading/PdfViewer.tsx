@@ -133,6 +133,7 @@ export function PdfViewer({
   const searchGenerationRef = useRef(0)
   const pageTextCacheRef = useRef(new Map<number, string>())
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null)
+  const [textLanguage, setTextLanguage] = useState('und')
   const [pages, setPages] = useState<PageInfo[]>([])
   const [numPages, setNumPages] = useState(0)
   const [scale, setScale] = useState(resume.scale)
@@ -204,6 +205,7 @@ export function PdfViewer({
     scaleRef.current = resume.scale
     focusHandledRef.current = 0
     setPdf(null)
+    setTextLanguage('und')
     setPages([])
     pageRefs.current.clear()
     setNumPages(0)
@@ -236,6 +238,15 @@ export function PdfViewer({
         pdfRef.current = loadedPdf
         setPdf(loadedPdf)
         setNumPages(loadedPdf.numPages)
+        // PDF.js measures generic fonts using the catalog language (or the
+        // browser default). Inheriting zh-CN from the app can stretch a line
+        // past the edge of the page, especially in untagged Latin PDFs.
+        void loadedPdf.getMetadata().then(({ info }) => {
+          const language = (info as { Language?: unknown }).Language
+          if (!cancelled && typeof language === 'string' && language.trim()) {
+            setTextLanguage(language.trim())
+          }
+        }).catch(() => { /* Missing metadata must not block the reader. */ })
 
         // The first page is enough to show the reader. Use its dimensions as a
         // temporary estimate for the remaining pages, then refine those sizes
@@ -1001,6 +1012,7 @@ export function PdfViewer({
               key={pageInfo.pageNumber}
               pageInfo={pageInfo}
               pdf={pdf}
+              textLanguage={textLanguage}
               scale={scale}
               visible={visiblePages.has(pageInfo.pageNumber)}
               annotations={pageAnnotations.get(pageInfo.pageNumber) ?? EMPTY_PDF_ANNOTATIONS}
@@ -1214,6 +1226,7 @@ function SelectionAnnotationColors({
 interface PdfPageViewProps {
   pageInfo: PageInfo
   pdf: PDFDocumentProxy
+  textLanguage: string
   scale: number
   visible: boolean
   annotations: PdfAnnotation[]
@@ -1234,6 +1247,7 @@ interface PdfPageViewProps {
 const PdfPageView = memo(function PdfPageView({
   pageInfo,
   pdf,
+  textLanguage,
   scale,
   visible,
   annotations,
@@ -1247,7 +1261,6 @@ const PdfPageView = memo(function PdfPageView({
 }: PdfPageViewProps): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const textLayerRef = useRef<HTMLDivElement>(null)
-  const textLayerInstanceRef = useRef<TextLayerBuilder | null>(null)
   const [renderError, setRenderError] = useState<string | null>(null)
   const [textLayerVersion, setTextLayerVersion] = useState(0)
   const pageWidth = pageInfo.width * scale
@@ -1258,6 +1271,7 @@ const PdfPageView = memo(function PdfPageView({
     let cancelled = false
     let page: PDFPageProxy | null = null
     let renderTask: RenderTask | null = null
+    let textLayer: TextLayerBuilder | null = null
 
     const render = async (): Promise<void> => {
       const canvas = canvasRef.current
@@ -1265,8 +1279,6 @@ const PdfPageView = memo(function PdfPageView({
       if (!canvas || !textLayerContainer) return
       setRenderError(null)
       textLayerContainer.replaceChildren()
-      textLayerInstanceRef.current?.cancel()
-      textLayerInstanceRef.current = null
       try {
         page = await pdf.getPage(pageInfo.pageNumber)
         if (cancelled) return
@@ -1293,10 +1305,9 @@ const PdfPageView = memo(function PdfPageView({
         })
         await renderTask.promise
         if (cancelled) return
-        const textLayer = new TextLayerBuilder({
+        textLayer = new TextLayerBuilder({
           pdfPage: page
         })
-        textLayerInstanceRef.current = textLayer
         await textLayer.render({ viewport })
         if (cancelled) return
         textLayerContainer.replaceChildren(textLayer.div)
@@ -1304,10 +1315,6 @@ const PdfPageView = memo(function PdfPageView({
       } catch (error) {
         if (!cancelled) setRenderError(normalizePdfError(error))
       } finally {
-        if (cancelled) {
-          renderTask?.cancel()
-          textLayerInstanceRef.current?.cancel()
-        }
         page?.cleanup()
       }
     }
@@ -1316,8 +1323,7 @@ const PdfPageView = memo(function PdfPageView({
     return () => {
       cancelled = true
       renderTask?.cancel()
-      textLayerInstanceRef.current?.cancel()
-      textLayerInstanceRef.current = null
+      textLayer?.cancel()
       page?.cleanup()
     }
   }, [pageInfo.pageNumber, pdf, scale, visible])
@@ -1384,7 +1390,7 @@ const PdfPageView = memo(function PdfPageView({
       {visible ? (
         <>
           <canvas ref={canvasRef} className="pdf-page-canvas" aria-hidden="true" />
-          <div ref={textLayerRef} className="pdf-text-layer-host" />
+          <div ref={textLayerRef} className="pdf-text-layer-host" lang={textLanguage} />
         </>
       ) : (
         <div className="pdf-page-lazy-placeholder">
