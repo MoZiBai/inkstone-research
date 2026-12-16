@@ -20,7 +20,7 @@ const documents: DocumentSummary[] = [
 
 const card: ProjectCardView = {
   id: 'c1', projectId: 'p1', excerptId: 'e1', documentId: 'd1', documentTitle: '礼制研究', documentAuthors: '王明', documentYear: 2020,
-  rawText: '原文', cleanText: '原文', displayText: '器物组合反映等级秩序', pdfPage: 2, printPage: null, printPageOverride: null, locatorJson: '{}', contextBefore: '', contextAfter: '', sourceHash: 'a', comment: '需要与墓葬年代对照', originKind: 'normal', researchRoles: [], categoryId: null, synthesisState: 'active', tags: ['礼制'], createdAt: '2024-01-01', updatedAt: '2024-02-02'
+  isCorrected: true, displayText: '器物组合反映等级秩序', pdfPage: 2, printPage: null, printPageOverride: null, sourceHash: 'a', comment: '需要与墓葬年代对照', originKind: 'normal', researchRoles: [], categoryId: null, synthesisState: 'active', tags: ['礼制'], createdAt: '2024-01-01', updatedAt: '2024-02-02'
 }
 
 it('filters and sorts projects without mutating the source order', () => {

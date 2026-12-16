@@ -39,9 +39,9 @@ import type {
   BackupRuntimeStatus,
   DatabaseImportPreview,
   DatabaseImportResult,
+  ProjectCardView,
   ProjectSummary,
-  WorkspaceSnapshot,
-  WorkspaceSection
+  WorkspaceSnapshot
 } from '@shared/types'
 import { ConfirmDialog, Modal, SavingContext } from './components/Modal'
 import { ContextMenu } from './components/ContextMenu'
@@ -55,7 +55,7 @@ import { SynthesisView } from './features/synthesis/SynthesisView'
 import { api } from './lib/api'
 import { DatabaseTransferDialog } from './features/backup/DatabaseTransferDialog'
 import { formatBytes, formatDateTime, fileName } from './lib/formatting'
-import { consumeWorkspaceChanges, mergeWorkspace } from './lib/workspaceRefresh'
+import { consumeWorkspaceChanges, isCompleteCardUpdate, mergeWorkspace, type WorkspaceRefresh } from './lib/workspaceRefresh'
 import { readPreference, writePreference, usePersistentState } from './lib/preferences'
 import {
   filterAndSortProjects,
@@ -138,13 +138,18 @@ export default function App(): React.JSX.Element {
     }, kind === 'error' ? 6500 : kind === 'warning' ? 5000 : 3200)
   }, [])
 
-  const loadWorkspace = useCallback(async (projectId?: string, sections?: WorkspaceSection[]): Promise<boolean> => {
+  const loadWorkspace = useCallback(async (projectId?: string, refresh: WorkspaceRefresh = {}): Promise<boolean> => {
     const sequence = ++refreshSequence.current
-    if (needsFullRefresh.current) sections = undefined
+    if (needsFullRefresh.current) refresh = {}
     try {
-      const next = await api.getWorkspace(projectId, sections)
+      let next = await api.getWorkspace(projectId, refresh.sections, refresh.cardIds)
       if (sequence !== refreshSequence.current) return false
-      setSnapshot((previous) => mergeWorkspace(previous, next, sections))
+      if (refresh.cardIds && next.currentProjectId === projectId && !isCompleteCardUpdate(next, refresh.cardIds)) {
+        refresh = {}
+        next = await api.getWorkspace(projectId)
+      }
+      if (sequence !== refreshSequence.current) return false
+      setSnapshot((previous) => mergeWorkspace(previous, next, refresh))
       if (next.currentProjectId) writePreference('inkstone:last-project', next.currentProjectId)
       needsFullRefresh.current = false
       setFatalError(null)
@@ -292,10 +297,9 @@ export default function App(): React.JSX.Element {
     setActiveView('synthesis')
   }, [setActiveView])
 
-  const openSource = useCallback((documentId: string, page: number | null, locatorJson: string, sourceHash?: string | null): void => {
+  const openSource = useCallback((card: ProjectCardView): void => {
     const token = Date.now() + Math.floor(Math.random() * 1000)
-    const locator = page ? parsePdfLocator(locatorJson, page) : null
-    setReadingRequest({ token, documentId, page, locator, sourceHash })
+    setReadingRequest({ token, cardId: card.id, documentId: card.documentId, page: card.pdfPage, locator: null, sourceHash: card.sourceHash })
     setActiveView('reading')
   }, [setActiveView])
   const clearReadingRequest = useCallback(() => setReadingRequest(null), [])
@@ -1000,7 +1004,7 @@ export default function App(): React.JSX.Element {
           availableTags={[...new Set(snapshot.cards.flatMap((card) => card.tags))]}
           onClose={() => setSearchCardId(null)}
           onSave={async (input) => { if (await runMutation(() => api.updateCard(input), '卡片已更新。')) setSearchCardId(null) }}
-          onOpenSource={() => { setSearchCardId(null); openSource(searchCard.documentId, searchCard.pdfPage, searchCard.locatorJson, searchCard.sourceHash) }}
+          onOpenSource={() => { setSearchCardId(null); openSource(searchCard) }}
         />
       ) : null}
 

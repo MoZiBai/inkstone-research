@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    BackupCleanupResult, BackupPreferences, BackupRecord, BatchUpdateCardsInput,
+    BackupCleanupResult, BackupPreferences, BackupRecord, BatchUpdateCardsInput, CardSource,
     CreateCardFromSelectionInput, CreateCategoryInput, CreateDocumentGroupInput,
     CreateDocumentInput, CreateOutlineNodeInput, CreatePdfAnnotationInput, CreateProjectInput,
     CreateReadingNoteInput, CreateResearchRoleInput, DatabaseImportPreview, DocumentGroup,
@@ -65,6 +65,27 @@ impl Repository {
         })
     }
 
+    pub fn get_card_source(&self, project_id: &str, card_id: &str) -> AppResult<CardSource> {
+        self.connection
+            .query_row(
+                "SELECT e.raw_text,e.clean_text,e.locator_json,e.context_before,e.context_after
+             FROM project_cards c JOIN source_excerpts e ON e.id=c.excerpt_id
+             WHERE c.id=?1 AND c.project_id=?2",
+                params![card_id, project_id],
+                |row| {
+                    Ok(CardSource {
+                        raw_text: row.get(0)?,
+                        clean_text: row.get(1)?,
+                        locator_json: row.get(2)?,
+                        context_before: row.get(3)?,
+                        context_after: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("当前项目中的卡片原文".into()))
+    }
+
     pub fn get_workspace(
         &self,
         requested_project_id: Option<&str>,
@@ -76,6 +97,15 @@ impl Repository {
         &self,
         requested_project_id: Option<&str>,
         sections: Option<&[String]>,
+    ) -> AppResult<WorkspaceSnapshot> {
+        self.get_workspace_updates(requested_project_id, sections, None)
+    }
+
+    pub fn get_workspace_updates(
+        &self,
+        requested_project_id: Option<&str>,
+        sections: Option<&[String]>,
+        card_ids: Option<&[String]>,
     ) -> AppResult<WorkspaceSnapshot> {
         let projects = {
             let mut statement = self.connection.prepare(
@@ -261,12 +291,32 @@ impl Repository {
             Vec::new()
         };
 
+        // The project filter applies to both the requested rows and their roles. A fallback
+        // project must never inherit a list of card IDs from the previous project.
+        let requested_ids = card_ids
+            .filter(|ids| sections.is_some() && include("cards") && !ids.is_empty())
+            .map(|ids| {
+                serde_json::to_string(ids)
+                    .map_err(|_| AppError::Validation("无法读取卡片范围。".into()))
+            })
+            .transpose()?;
+        let card_table = if requested_ids.is_some() {
+            // Drive the lookup by primary key. WHERE project_id AND id IN (...) can
+            // instead make SQLite visit every row of the project, even for one ID.
+            "(SELECT DISTINCT value FROM json_each(?2)) requested
+             CROSS JOIN project_cards pc ON pc.id=requested.value"
+        } else {
+            "project_cards pc"
+        };
+        let card_parameters = || {
+            rusqlite::params_from_iter(std::iter::once(project_id).chain(requested_ids.as_deref()))
+        };
         let mut cards = if include("cards") {
-            let mut statement = self.connection.prepare(
+            let mut statement = self.connection.prepare(&format!(
                 r#"
                 SELECT pc.id, pc.project_id, pc.excerpt_id,
                        d.id, d.title, d.authors, d.year,
-                       se.raw_text, se.clean_text,
+                       se.raw_text <> COALESCE(NULLIF(pc.text_override, ''), se.clean_text),
                        COALESCE(NULLIF(pc.text_override, ''), se.clean_text),
                        se.pdf_page,
                        CASE
@@ -284,22 +334,21 @@ impl Repository {
                          ELSE NULL
                        END,
                        NULLIF(TRIM(pc.print_page_override), ''),
-                       se.locator_json, se.context_before, se.context_after, se.source_hash,
+                       se.source_hash,
                        pc.comment, pc.origin_kind, pc.category_id, pc.synthesis_state,
-                       COALESCE(GROUP_CONCAT(t.name, char(31)), ''),
+                       COALESCE((SELECT GROUP_CONCAT(t.name, char(31))
+                                 FROM project_card_tags pct JOIN tags t ON t.id=pct.tag_id
+                                 WHERE pct.project_card_id=pc.id), ''),
                        pc.created_at, pc.updated_at
-                FROM project_cards pc
+                FROM {card_table}
                 JOIN source_excerpts se ON se.id = pc.excerpt_id
                 JOIN documents d ON d.id = se.document_id
-                LEFT JOIN project_card_tags pct ON pct.project_card_id = pc.id
-                LEFT JOIN tags t ON t.id = pct.tag_id
                 WHERE pc.project_id = ?1
-                GROUP BY pc.id
-                ORDER BY d.title, pc.created_at
+                ORDER BY d.title, pc.created_at, pc.id
                 "#,
-            )?;
-            let rows = statement.query_map(params![project_id], |row| {
-                let tags_value: String = row.get(21)?;
+            ))?;
+            let rows = statement.query_map(card_parameters(), |row| {
+                let tags_value: String = row.get(17)?;
                 let tags = if tags_value.is_empty() {
                     Vec::new()
                 } else {
@@ -313,24 +362,20 @@ impl Repository {
                     document_title: row.get(4)?,
                     document_authors: row.get(5)?,
                     document_year: row.get(6)?,
-                    raw_text: row.get(7)?,
-                    clean_text: row.get(8)?,
-                    display_text: row.get(9)?,
-                    pdf_page: row.get(10)?,
-                    print_page: row.get(11)?,
-                    print_page_override: row.get(12)?,
-                    locator_json: row.get(13)?,
-                    context_before: row.get(14)?,
-                    context_after: row.get(15)?,
-                    source_hash: row.get(16)?,
-                    comment: row.get(17)?,
-                    origin_kind: row.get(18)?,
+                    is_corrected: row.get(7)?,
+                    display_text: row.get(8)?,
+                    pdf_page: row.get(9)?,
+                    print_page: row.get(10)?,
+                    print_page_override: row.get(11)?,
+                    source_hash: row.get(12)?,
+                    comment: row.get(13)?,
+                    origin_kind: row.get(14)?,
                     research_roles: Vec::new(),
-                    category_id: row.get(19)?,
-                    synthesis_state: row.get(20)?,
+                    category_id: row.get(15)?,
+                    synthesis_state: row.get(16)?,
                     tags,
-                    created_at: row.get(22)?,
-                    updated_at: row.get(23)?,
+                    created_at: row.get(18)?,
+                    updated_at: row.get(19)?,
                 })
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
@@ -338,20 +383,20 @@ impl Repository {
             Vec::new()
         };
 
-        let roles_by_card = if include("cards") {
-            let mut statement = self.connection.prepare(
+        let mut roles_by_card = if !cards.is_empty() {
+            let mut statement = self.connection.prepare(&format!(
                 r#"
                 SELECT pcr.project_card_id,
                        rr.id, rr.project_id, rr.name, rr.color, rr.sort_order,
                        rr.is_default, rr.is_archived, rr.created_at, rr.updated_at
-                FROM project_card_roles pcr
-                JOIN project_cards pc ON pc.id = pcr.project_card_id
+                FROM {card_table}
+                JOIN project_card_roles pcr ON pcr.project_card_id = pc.id
                 JOIN research_roles rr ON rr.id = pcr.research_role_id
                 WHERE pc.project_id = ?1
                 ORDER BY pcr.project_card_id, rr.sort_order, rr.created_at
                 "#,
-            )?;
-            let rows = statement.query_map(params![project_id], |row| {
+            ))?;
+            let rows = statement.query_map(card_parameters(), |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     ResearchRole {
@@ -377,7 +422,7 @@ impl Repository {
             BTreeMap::new()
         };
         for card in &mut cards {
-            card.research_roles = roles_by_card.get(&card.id).cloned().unwrap_or_default();
+            card.research_roles = roles_by_card.remove(&card.id).unwrap_or_default();
         }
 
         let pdf_annotations = if include("pdfAnnotations") {
@@ -3759,6 +3804,46 @@ mod tests {
     }
 
     #[test]
+    fn reading_a_card_delta_keeps_roles_and_source_in_the_right_project() -> AppResult<()> {
+        let repo = Repository::memory()?;
+        let full = repo.get_workspace(Some("seed-project-tombs"))?;
+        let target = full
+            .cards
+            .iter()
+            .find(|card| !card.research_roles.is_empty())
+            .unwrap();
+        let ids = [target.id.clone(), "not-in-this-project".to_owned()];
+        let load = |project| {
+            repo.get_workspace_updates(Some(project), Some(&["cards".to_owned()]), Some(&ids))
+        };
+        let delta = load("seed-project-tombs")?;
+        assert_eq!(delta.cards.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&delta.cards[0]).unwrap(),
+            serde_json::to_value(target).unwrap()
+        );
+        assert!(!serde_json::to_value(target)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("rawText"));
+        assert!(delta.documents.is_empty());
+        assert!(load("seed-project-regions")?.cards.is_empty());
+        assert!(repo
+            .get_card_source("seed-project-regions", &target.id)
+            .is_err());
+        let source = repo.get_card_source("seed-project-tombs", &target.id)?;
+        assert_eq!(target.is_corrected, target.display_text != source.raw_text);
+        let fallback = load("missing")?;
+        assert!(!fallback.documents.is_empty());
+        assert_eq!(
+            fallback.cards.len(),
+            fallback.projects[0].card_count as usize
+        );
+        Ok(())
+    }
+
+    #[test]
     fn scoped_workspace_fallback_loads_the_entire_replacement_project() {
         let repository = Repository::memory().expect("memory database");
         let snapshot = repository
@@ -4465,6 +4550,9 @@ mod tests {
             .into_iter()
             .find(|card| card.id == "seed-card-1")
             .expect("original card");
+        let original_source = repository
+            .get_card_source(&original.project_id, &original.id)
+            .unwrap();
 
         let result = repository
             .register_imported_pdf(
@@ -4502,8 +4590,11 @@ mod tests {
             .iter()
             .find(|card| card.id == "seed-card-1")
             .expect("card remains after relink");
-        assert_eq!(card.raw_text, original.raw_text);
-        assert_eq!(card.locator_json, original.locator_json);
+        let source = repository
+            .get_card_source(&card.project_id, &card.id)
+            .unwrap();
+        assert_eq!(source.raw_text, original_source.raw_text);
+        assert_eq!(source.locator_json, original_source.locator_json);
         assert_eq!(card.source_hash, original.source_hash);
         assert!(restored
             .outline_links
@@ -4871,7 +4962,14 @@ mod tests {
         assert_eq!(card.research_roles.len(), 2);
         assert!(archived_role.is_archived);
         assert_eq!(card.display_text, "人工校正后的卡片显示文字");
-        assert_ne!(card.raw_text, card.display_text);
+        assert!(card.is_corrected);
+        assert_ne!(
+            repository
+                .get_card_source(&card.project_id, &card.id)
+                .unwrap()
+                .raw_text,
+            card.display_text
+        );
         assert_eq!(card.print_page.as_deref(), Some("103a"));
         assert_eq!(card.print_page_override.as_deref(), Some("103a"));
         assert_eq!(card.comment, "新的即时笔记");
@@ -5618,10 +5716,12 @@ mod tests {
                 .iter()
                 .find(|card| card.id == card_id)
                 .expect("card survives reopen");
-            assert_eq!(card.raw_text, "一段来自测试 PDF 的原文");
-            assert_eq!(card.clean_text, "一段来自测试 PDF 的原文");
+            let source = repository.get_card_source(&project_id, &card.id).unwrap();
+            assert_eq!(source.raw_text, "一段来自测试 PDF 的原文");
+            assert_eq!(source.clean_text, "一段来自测试 PDF 的原文");
+            assert!(card.is_corrected);
             assert_eq!(card.display_text, "一段经人工修正的 PDF 原文");
-            assert_eq!(card.locator_json, locator_json);
+            assert_eq!(source.locator_json, locator_json);
             let annotation = snapshot
                 .pdf_annotations
                 .iter()

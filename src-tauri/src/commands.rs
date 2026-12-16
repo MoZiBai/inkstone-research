@@ -330,6 +330,7 @@ fn reveal_path(path: &Path, select_file: bool) -> AppResult<()> {
 pub async fn get_workspace(
     project_id: Option<String>,
     sections: Option<Vec<String>>,
+    card_ids: Option<Vec<String>>,
     state: State<'_, AppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let repository = Arc::clone(&state.repository);
@@ -339,9 +340,11 @@ pub async fn get_workspace(
             .lock()
             .map_err(|_| AppError::Validation("本地数据库状态不可用，请重新启动应用。".into()))?;
         let mut snapshot = match sections.as_deref() {
-            Some(sections) => {
-                guard.get_workspace_sections(project_id.as_deref(), Some(sections))?
-            }
+            Some(sections) => guard.get_workspace_updates(
+                project_id.as_deref(),
+                Some(sections),
+                card_ids.as_deref(),
+            )?,
             None => guard.get_workspace(project_id.as_deref())?,
         };
         drop(guard);
@@ -359,6 +362,17 @@ pub async fn get_workspace(
     })
     .await
     .map_err(|error| AppError::Validation(format!("读取资料库失败：{error}")))?
+}
+
+#[tauri::command]
+pub async fn get_card_source(
+    project_id: String,
+    card_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::models::CardSource> {
+    state
+        .run_repository(move |repository| repository.get_card_source(&project_id, &card_id))
+        .await
 }
 
 #[tauri::command]

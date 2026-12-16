@@ -89,6 +89,7 @@ import {
 const PdfViewer = lazy(async () => ({ default: (await import('./PdfViewer')).PdfViewer }))
 
 export interface ReadingFocusRequest {
+  cardId?: string
   sourceHash?: string | null
   token: number
   documentId: string
@@ -325,6 +326,22 @@ export function ReadingView({
     onFocusHandled?.()
   }, [onFocusHandled])
   useEffect(() => {
+    if (!isActive || !focusRequest?.cardId || !selectedDocument?.fileAvailable ||
+        focusMismatch || focusRequest.documentId !== selectedDocument.id || !snapshot.currentProjectId) return
+    let cancelled = false
+    void api.getCardSource(snapshot.currentProjectId, focusRequest.cardId).then((source) => {
+      if (cancelled) return
+      const locator = focusRequest.page ? parsePdfLocator(source.locatorJson, focusRequest.page) : null
+      setFocusRequest((pending) => pending === focusRequest
+        ? { ...focusRequest, locator, cardId: undefined } : pending)
+    }).catch(() => {
+      if (cancelled) return
+      notify('无法读取这张卡片的原文位置，请刷新后重试。', 'error')
+      completeFocusRequest()
+    })
+    return () => { cancelled = true }
+  }, [isActive, focusRequest, selectedDocument, focusMismatch, snapshot.currentProjectId, notify, completeFocusRequest])
+  useEffect(() => {
     if (focusMismatch) {
       notify('这条记录来自另一版本的 PDF。请在文献信息中重新链接原文件后定位。', 'warning')
       completeFocusRequest()
@@ -459,6 +476,12 @@ export function ReadingView({
   const nextFocusToken = (): number => {
     focusCounter.current += 1
     return focusCounter.current
+  }
+
+  const focusCard = (card: ProjectCardView): void => {
+    setSelectedDocumentId(card.documentId)
+    setFocusRequest({ token: nextFocusToken(), documentId: card.documentId, cardId: card.id,
+      sourceHash: card.sourceHash, page: card.pdfPage, locator: null })
   }
 
   const focusDocumentLocation = (
@@ -1053,7 +1076,7 @@ export function ReadingView({
             document={selectedDocument}
             annotations={versionAnnotations}
             cards={versionCards}
-            focusToken={!focusMismatch && focusRequest?.documentId === selectedDocument.id ? focusRequest.token : 0}
+            focusToken={!focusMismatch && !focusRequest?.cardId && focusRequest?.documentId === selectedDocument.id ? focusRequest.token : 0}
             focusPage={focusRequest?.documentId === selectedDocument.id ? focusRequest.page : null}
             focusLocator={focusRequest?.documentId === selectedDocument.id ? focusRequest.locator : null}
             onCreateCard={(selection) => void createCard(selection)}
@@ -1320,7 +1343,7 @@ export function ReadingView({
                           card={card}
                           currentPage
                           key={card.id}
-                          onLocate={() => focusDocumentLocation(card.documentId, card.pdfPage, card.locatorJson, card.sourceHash)}
+                          onLocate={() => focusCard(card)}
                           onEdit={() => setEditingCard(card)}
                         />
                       ))}
@@ -1331,7 +1354,7 @@ export function ReadingView({
                         <ReadingCardItem
                           card={card}
                           key={card.id}
-                          onLocate={() => focusDocumentLocation(card.documentId, card.pdfPage, card.locatorJson, card.sourceHash)}
+                          onLocate={() => focusCard(card)}
                           onEdit={() => setEditingCard(card)}
                         />
                       ))}
@@ -1581,7 +1604,7 @@ export function ReadingView({
           outline={snapshot}
           onSave={async (input) => { if (await runMutation(() => api.updateCard(input), '卡片已保存。')) setEditingCard(null) }}
           onClose={() => setEditingCard(null)}
-          onOpenSource={() => { focusDocumentLocation(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson, editingCard.sourceHash); setEditingCard(null) }}
+          onOpenSource={() => { focusCard(editingCard); setEditingCard(null) }}
         />
       ) : null}
 

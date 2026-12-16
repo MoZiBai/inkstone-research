@@ -34,7 +34,7 @@ interface LibraryViewProps {
   runMutation: RunMutation
   currentReadingDocumentId: string | null
   onLocateSynthesis: (cardId: string, excluded: boolean) => void
-  onOpenSource: (documentId: string, page: number | null, locatorJson: string, sourceHash?: string | null) => void
+  onOpenSource: (card: ProjectCardView) => void
   onGoReading?: () => void
 }
 
@@ -326,7 +326,7 @@ export function LibraryView({
                               {role.name}
                             </span>
                           )) : null}
-                          {card.rawText !== card.displayText ? (
+                          {card.isCorrected ? (
                             <span className="soft-pill">摘录已校订</span>
                           ) : null}
                         </div>
@@ -356,7 +356,7 @@ export function LibraryView({
                         <div className="card-actions">
                           <button
                             type="button"
-                            onClick={() => onOpenSource(card.documentId, card.pdfPage, card.locatorJson, card.sourceHash)}
+                            onClick={() => onOpenSource(card)}
                           >
                             <FileText size={14} /> 查看原文
                           </button>
@@ -427,12 +427,7 @@ export function LibraryView({
               id: 'source',
               label: '查看 PDF 原文',
               icon: <FileText size={14} />,
-              onSelect: () => onOpenSource(
-                cardContextMenu.card.documentId,
-                cardContextMenu.card.pdfPage,
-                cardContextMenu.card.locatorJson,
-                cardContextMenu.card.sourceHash
-              )
+              onSelect: () => onOpenSource(cardContextMenu.card)
             },
             {
               id: 'synthesis',
@@ -469,7 +464,7 @@ export function LibraryView({
           outline={snapshot}
           onSave={saveCard}
           onClose={() => setEditingCard(null)}
-          onOpenSource={() => { setEditingCard(null); onOpenSource(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson, editingCard.sourceHash) }}
+          onOpenSource={() => { setEditingCard(null); onOpenSource(editingCard) }}
         />
       ) : null}
       {deletingCard ? (

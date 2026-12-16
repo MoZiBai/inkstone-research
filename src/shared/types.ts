@@ -76,6 +76,14 @@ export interface ResearchRole {
   updatedAt: string
 }
 
+export interface CardSource {
+  rawText: string
+  cleanText: string
+  locatorJson: string
+  contextBefore: string
+  contextAfter: string
+}
+
 export interface ProjectCardView {
   id: string
   projectId: string
@@ -84,15 +92,11 @@ export interface ProjectCardView {
   documentTitle: string
   documentAuthors: string
   documentYear: number | null
-  rawText: string
-  cleanText: string
+  isCorrected: boolean
   displayText: string
   pdfPage: number | null
   printPage: string | null
   printPageOverride: string | null
-  locatorJson: string
-  contextBefore: string
-  contextAfter: string
   sourceHash: string | null
   comment: string
   originKind: CardOriginKind
@@ -485,7 +489,8 @@ export interface UpdateOutlineCardLinkInput {
 }
 
 export interface InkstoneApi {
-  getWorkspace: (projectId?: string, sections?: WorkspaceSection[]) => Promise<WorkspaceSnapshot>
+  getWorkspace: (projectId?: string, sections?: WorkspaceSection[], cardIds?: string[]) => Promise<WorkspaceSnapshot>
+  getCardSource: (projectId: string, cardId: string) => Promise<CardSource>
   createProject: (input: CreateProjectInput) => Promise<string>
   updateProject: (input: UpdateProjectInput) => Promise<void>
   removeProject: (projectId: string) => Promise<void>

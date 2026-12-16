@@ -36,19 +36,21 @@ import type {
   UpdateReadingNoteInput,
   UpdateResearchRoleInput,
   UpdateBackupSettingsInput,
+  CardSource,
   WorkspaceSnapshot,
   WorkspaceSection
 } from '@shared/types'
 
 async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const result = await tauriInvoke<T>(command, args)
-  recordWorkspaceCommand(command)
+  recordWorkspaceCommand(command, args)
   return result
 }
 
 export const api: InkstoneApi = {
-  getWorkspace: (projectId?: string, sections?: WorkspaceSection[]) =>
-    invoke<WorkspaceSnapshot>('get_workspace', { projectId, sections }),
+  getWorkspace: (projectId?: string, sections?: WorkspaceSection[], cardIds?: string[]) =>
+    invoke<WorkspaceSnapshot>('get_workspace', { projectId, sections, cardIds }),
+  getCardSource: (projectId, cardId) => invoke<CardSource>('get_card_source', { projectId, cardId }),
   createProject: (input: CreateProjectInput) =>
     invoke<string>('create_project', { input }),
   updateProject: (input: UpdateProjectInput) =>

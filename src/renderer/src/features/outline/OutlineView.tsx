@@ -39,7 +39,7 @@ import type { RunMutation } from '../../types'
 interface OutlineViewProps {
   snapshot: WorkspaceSnapshot
   runMutation: RunMutation
-  onOpenSource: (documentId: string, page: number | null, locatorJson: string, sourceHash?: string | null) => void
+  onOpenSource: (card: ProjectCardView) => void
 }
 
 interface DropTarget {
@@ -544,7 +544,7 @@ export function OutlineView({
           outline={snapshot}
           onSave={saveViewingCard}
           onClose={() => setViewingCard(null)}
-          onOpenSource={() => { setViewingCard(null); onOpenSource(viewingCard.documentId, viewingCard.pdfPage, viewingCard.locatorJson, viewingCard.sourceHash) }}
+          onOpenSource={() => { setViewingCard(null); onOpenSource(viewingCard) }}
         />
       ) : null}
       {nodeDialog ? (

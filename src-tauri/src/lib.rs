@@ -91,6 +91,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_workspace,
+            commands::get_card_source,
             commands::create_project,
             commands::update_project,
             commands::remove_project,

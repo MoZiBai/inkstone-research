@@ -15,8 +15,8 @@ import { outlineToMarkdown } from './outlineExport'
 function fixture(count: number): WorkspaceSnapshot {
   const card: ProjectCardView = {
     id: 'card', projectId: 'project', excerptId: 'excerpt', documentId: 'document', documentTitle: '测试资料', documentAuthors: '作者', documentYear: 2026,
-    rawText: '来源原文', cleanText: '来源原文', displayText: '来源原文', pdfPage: 1, printPage: null, printPageOverride: null,
-    locatorJson: '{}', contextBefore: '', contextAfter: '', sourceHash: null, comment: '自己的思考', originKind: 'normal', researchRoles: [],
+    isCorrected: false, displayText: '来源原文', pdfPage: 1, printPage: null, printPageOverride: null,
+    sourceHash: null, comment: '自己的思考', originKind: 'normal', researchRoles: [],
     categoryId: 'category', synthesisState: 'active', tags: ['主题'], createdAt: '', updatedAt: ''
   }
   return {
@@ -118,7 +118,7 @@ it('copies all outline levels and ordered evidence, including shared and exclude
   snapshot.projects = [{ id: 'project', name: '阅读主题', description: '', color: '', sortOrder: 0, documentCount: 1, cardCount: 2, createdAt: '', updatedAt: '' }]
   const base = { projectId: 'project', notes: '写作说明内容', coreArgument: '核心观点内容', openQuestions: '待解决内容', createdAt: '', updatedAt: '' }
   snapshot.outlineNodes = [{ ...base, id: 'child', parentId: 'root', title: '子章节', sortOrder: 0 }, { ...base, id: 'root', parentId: null, title: '开篇', sortOrder: 0 }]
-  snapshot.cards[0] = { ...snapshot.cards[0]!, displayText: '第一行\n第二行', printPage: '103', synthesisState: 'excluded' }
+  snapshot.cards[0] = { ...snapshot.cards[0]!, isCorrected: true, displayText: '第一行\n第二行', printPage: '103', synthesisState: 'excluded' }
   snapshot.cards[1] = { ...snapshot.cards[1]!, comment: '应该最先出现' }
   snapshot.outlineLinks = [
     { id: 'link1', outlineNodeId: 'root', projectCardId: 'card-0', note: '用于限定观点', sortOrder: 2000, createdAt: '' },

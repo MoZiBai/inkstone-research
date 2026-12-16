@@ -41,7 +41,7 @@ interface SynthesisViewProps {
   focusCardId: string | null
   initialMode: 'active' | 'excluded'
   onFocusHandled: () => void
-  onOpenSource: (documentId: string, page: number | null, locatorJson: string, sourceHash?: string | null) => void
+  onOpenSource: (card: ProjectCardView) => void
 }
 
 const synthesisCardTransferType = 'application/x-inkstone-synthesis-card'
@@ -586,12 +586,7 @@ export function SynthesisView({
               id: 'source',
               label: '查看 PDF 原文',
               icon: <Search size={14} />,
-              onSelect: () => onOpenSource(
-                cardContextMenu.card.documentId,
-                cardContextMenu.card.pdfPage,
-                cardContextMenu.card.locatorJson,
-                cardContextMenu.card.sourceHash
-              )
+              onSelect: () => onOpenSource(cardContextMenu.card)
             },
             {
               id: 'edit',
@@ -633,7 +628,7 @@ export function SynthesisView({
           outline={snapshot}
           onSave={saveCard}
           onClose={() => setEditingCard(null)}
-          onOpenSource={() => { setEditingCard(null); onOpenSource(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson, editingCard.sourceHash) }}
+          onOpenSource={() => { setEditingCard(null); onOpenSource(editingCard) }}
         />
       ) : null}
       {editingCategory ? (

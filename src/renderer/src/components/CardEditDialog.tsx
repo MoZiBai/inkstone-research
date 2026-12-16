@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
-import type { ProjectCardView, ResearchRole, UpdateCardInput, WorkspaceSnapshot } from '@shared/types'
+import { useEffect, useMemo, useState } from 'react'
+import type { CardSource, ProjectCardView, ResearchRole, UpdateCardInput, WorkspaceSnapshot } from '@shared/types'
+import { api } from '../lib/api'
 import { cardOutlineUsages } from '../lib/workspaceCollections'
 import { Modal } from './Modal'
 import { TagInput } from './TagInput'
@@ -42,6 +43,18 @@ export function CardEditDialog({
 
   const [saving, setSaving] = useState(false)
   const [original] = useState(card)
+  const [source, setSource] = useState<CardSource | null>(null)
+  const [sourceFailed, setSourceFailed] = useState(false)
+  const [sourceAttempt, setSourceAttempt] = useState(0)
+  useEffect(() => {
+    let cancelled = false
+    setSourceFailed(false)
+    void api.getCardSource(original.projectId, original.id).then((result) => {
+      if (!cancelled) setSource(result)
+    }).catch(() => { if (!cancelled) setSourceFailed(true) })
+    return () => { cancelled = true }
+  }, [original, sourceAttempt])
+  const isCorrected = source ? displayText !== source.rawText : original.isCorrected
   const outlineUsages = useMemo(() => outline ? cardOutlineUsages(outline, card.id) : [],
     [outline?.outlineLinks, outline?.outlineNodes, card.id])
 
@@ -108,7 +121,7 @@ export function CardEditDialog({
           />
         </label>
         <label className="field excerpt-text-editor">
-          <span>卡片摘录文字 {displayText !== card.rawText ? '· 已校订' : ''} <small>修改不会改变原始选区和 PDF 定位</small></span>
+          <span>卡片摘录文字 {isCorrected ? '· 已校订' : ''} <small>修改不会改变原始选区和 PDF 定位</small></span>
           <textarea
             required
             rows={5}
@@ -164,23 +177,27 @@ export function CardEditDialog({
         </details>
         <details className="card-source-details">
           <summary>原始文字、上下文与来源信息</summary>
+          {source ? <>
           <div className="original-selection-details">
             <span>未修改的 PDF 选区文字</span>
-            <blockquote className="dialog-quote compact">{card.rawText}</blockquote>
+            <blockquote className="dialog-quote compact">{source.rawText}</blockquote>
           </div>
           <div className="source-context">
             <div>
               <span>前文</span>
-              <p>{card.contextBefore || '暂无上下文'}</p>
+              <p>{source.contextBefore || '暂无上下文'}</p>
             </div>
             <div>
               <span>后文</span>
-              <p>{card.contextAfter || '暂无上下文'}</p>
+              <p>{source.contextAfter || '暂无上下文'}</p>
             </div>
           </div>
           <p className="field-hint">
             来源：{card.documentTitle} · PDF 第 {card.pdfPage ?? '—'} 页 · 原文定位已保存
           </p>
+          </> : sourceFailed ? <p role="alert">原文暂时无法读取。
+            <button className="button ghost compact" type="button" onClick={() => setSourceAttempt((value) => value + 1)}>重试</button>
+          </p> : <p role="status">正在读取原始选区…</p>}
         </details>
         <section className="card-outline-usages">
           <h3>提纲使用位置</h3>

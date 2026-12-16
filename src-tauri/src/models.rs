@@ -92,15 +92,11 @@ pub struct ProjectCardView {
     pub document_title: String,
     pub document_authors: String,
     pub document_year: Option<i64>,
-    pub raw_text: String,
-    pub clean_text: String,
+    pub is_corrected: bool,
     pub display_text: String,
     pub pdf_page: Option<i64>,
     pub print_page: Option<String>,
     pub print_page_override: Option<String>,
-    pub locator_json: String,
-    pub context_before: String,
-    pub context_after: String,
     pub source_hash: Option<String>,
     pub comment: String,
     pub origin_kind: String,
@@ -110,6 +106,16 @@ pub struct ProjectCardView {
     pub tags: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardSource {
+    pub raw_text: String,
+    pub clean_text: String,
+    pub locator_json: String,
+    pub context_before: String,
+    pub context_after: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

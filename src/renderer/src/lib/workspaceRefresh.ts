@@ -13,29 +13,68 @@ const sectionsByCommand: Record<string, WorkspaceSection[]> = {
   create_document_group: ['documentGroups'], update_document_group: ['documentGroups'], delete_document_group: ['documentGroups', 'documents'], move_document_to_group: ['documents'],
   create_document: ['documents'], update_document: ['documents', 'cards'], update_document_print_page_mapping: ['documents', 'cards'], import_pdf: ['documents', 'cards']
 }
-let pending = new Set<WorkspaceSection>()
+export interface WorkspaceRefresh {
+  sections?: WorkspaceSection[]
+  cardIds?: string[]
+}
+
+const pending = new Set<WorkspaceSection>()
+const changedCards = new Set<string>()
+let allCards = false
 let fullRefresh = false
-export function recordWorkspaceCommand(command: string): void {
+
+function affectedCardIds(command: string, args?: Record<string, unknown>): unknown[] {
+  const input = args?.input as { cardId?: string; cardIds?: string[] } | undefined
+  if (command === 'batch_update_cards') return input?.cardIds ?? []
+  if (command === 'update_card') return [input?.cardId]
+  if (command === 'move_card' || command === 'set_card_excluded') return [args?.cardId]
+  return []
+}
+
+export function recordWorkspaceCommand(command: string, args?: Record<string, unknown>): void {
   const sections = sectionsByCommand[command]
-  if (sections) for (const section of sections) pending.add(section)
-  else if (['create_project', 'update_project', 'remove_project', 'remove_document', 'restore_document', 'import_database', 'import_project_database'].includes(command)) fullRefresh = true
-}
-export function consumeWorkspaceChanges(): WorkspaceSection[] | undefined {
-  const sections = !fullRefresh && pending.size > 0 ? [...pending] : undefined
-  pending = new Set()
-  fullRefresh = false
-  return sections
-}
-export function mergeWorkspace(previous: WorkspaceSnapshot | null, next: WorkspaceSnapshot, sections?: WorkspaceSection[]): WorkspaceSnapshot {
-  if (!previous || previous.currentProjectId !== next.currentProjectId) return next
-  const merged = { ...previous, projects: next.projects, currentProjectId: next.currentProjectId }
-  for (const key of (sections ?? Object.keys(next).filter((key) => key !== 'currentProjectId')) as Array<keyof Omit<WorkspaceSnapshot, 'currentProjectId'>>) {
-    const before = previous[key]
-    const after = next[key]
-    // Keep unchanged arrays stable so unrelated views and PDF layers can skip work.
-    if (JSON.stringify(before) !== JSON.stringify(after)) Object.assign(merged, { [key]: after })
-    else Object.assign(merged, { [key]: before })
+  if (!sections) {
+    if (['create_project', 'update_project', 'remove_project', 'remove_document', 'restore_document', 'import_database', 'import_project_database'].includes(command)) fullRefresh = true
+    return
   }
-  if (JSON.stringify(previous.projects) === JSON.stringify(next.projects)) merged.projects = previous.projects
+  for (const section of sections) pending.add(section)
+  if (!allCards && sections.includes('cards')) {
+    const ids = affectedCardIds(command, args)
+    if (!ids.length) allCards = true
+    for (const id of ids) {
+      if (typeof id === 'string' && id.length > 0) changedCards.add(id)
+      else allCards = true
+    }
+  }
+}
+
+export function consumeWorkspaceChanges(): WorkspaceRefresh {
+  const sections = !fullRefresh && pending.size > 0 ? [...pending] : undefined
+  const cardIds = sections && !allCards && changedCards.size ? [...changedCards] : undefined
+  pending.clear()
+  changedCards.clear()
+  allCards = false
+  fullRefresh = false
+  return { sections, cardIds }
+}
+
+export function isCompleteCardUpdate(next: WorkspaceSnapshot, ids: string[]): boolean {
+  const missing = new Set(ids)
+  return next.cards.length === missing.size &&
+    next.cards.every((card) => card.projectId === next.currentProjectId && missing.delete(card.id))
+}
+
+export function mergeWorkspace(previous: WorkspaceSnapshot | null, next: WorkspaceSnapshot, refresh: WorkspaceRefresh = {}): WorkspaceSnapshot {
+  const { sections, cardIds } = refresh
+  if (!previous || !sections || previous.currentProjectId !== next.currentProjectId) return next
+  const merged = { ...previous, projects: next.projects.length || previous.projects.length ? next.projects : previous.projects }
+  for (const key of sections) {
+    if (key === 'cards' && cardIds?.length) {
+      const updated = new Map(next.cards.map((card) => [card.id, card]))
+      merged.cards = previous.cards.map((card) => updated.get(card.id) ?? card)
+    } else if (next[key].length || previous[key].length) {
+      Object.assign(merged, { [key]: next[key] })
+    }
+  }
   return merged
 }
