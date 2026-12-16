@@ -5,6 +5,7 @@ import { Modal } from '../../components/Modal'
 import { formatBytes, formatDateTime, fileName, backupKindLabel } from '../../lib/formatting'
 
 interface DatabaseTransferDialogProps {
+  hasProjects: boolean
   busy: boolean
   managerBusy: boolean
   manager: BackupManagerState | null
@@ -28,6 +29,7 @@ interface DatabaseTransferDialogProps {
 }
 
 export function DatabaseTransferDialog({
+  hasProjects,
   busy,
   managerBusy,
   manager,
@@ -74,11 +76,11 @@ export function DatabaseTransferDialog({
     >
       <section className="backup-manager-section">
         <div className="database-transfer-options">
-          <button className="button primary" type="button" disabled={!manager || allBusy} onClick={onCreateSnapshot}
+          <button className="button primary" type="button" disabled={!hasProjects || !manager || allBusy} onClick={onCreateSnapshot}
             title="在备份目录创建一份全库备份，按当前保留规则管理">
             <DatabaseBackup size={16} /> 立即备份
           </button>
-          <button className="button secondary" type="button" disabled={allBusy} onClick={onExport}
+          <button className="button secondary" type="button" disabled={!hasProjects || allBusy} onClick={onExport}
             title="自行选择导出位置，导出的文件不参与自动清理">
             <Download size={15} /> 导出全部记录
           </button>
@@ -106,7 +108,7 @@ export function DatabaseTransferDialog({
                 </div>
                 <div>
                   <span><Clock3 size={14} /> 下次自动备份</span>
-                  <strong>{nextBackup}</strong>
+                  <strong>{hasProjects ? nextBackup : '暂无项目'}</strong>
                 </div>
               </div>
               {runtime?.lastError ? (
@@ -209,7 +211,7 @@ export function DatabaseTransferDialog({
             </div>
             <div className="backup-records-list">
               {manager.records.length === 0 ? (
-                <div className="backup-empty"><HardDrive size={20} /><span>尚无已登记备份。点击“立即备份”创建第一份。</span></div>
+                <div className="backup-empty"><HardDrive size={20} /><span>{hasProjects ? '尚无已登记备份。点击“立即备份”创建第一份。' : '创建或导入项目后即可备份。'}</span></div>
               ) : manager.records.slice(0, recordLimit).map((record) => (
                 <article className={`backup-record ${record.isAvailable && !record.restoreProblem ? '' : 'unavailable'}`} key={record.id}>
                   <span className={`backup-kind backup-kind-${record.kind}`}>{backupKindLabel(record)}</span>

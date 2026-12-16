@@ -1093,6 +1093,7 @@ export default function App(): React.JSX.Element {
 
       {showDatabaseDialog ? (
         <DatabaseTransferDialog
+          hasProjects={snapshot.projects.length > 0}
           busy={databaseBusy || mutating}
           managerBusy={backupManagerBusy}
           manager={backupManager}
@@ -1157,6 +1158,7 @@ export default function App(): React.JSX.Element {
       {pendingDatabaseImport ? (
         <DatabaseImportPreviewDialog
           pending={pendingDatabaseImport}
+          hasProjects={snapshot.projects.length > 0}
           busy={databaseBusy}
           onConfirm={(restoreLinks) => void importDatabase(restoreLinks)}
           onClose={() => setPendingDatabaseImport(null)}
@@ -1208,7 +1210,7 @@ function DatabaseImportResultDialog({
     <Modal title="备份导入完成" onClose={onClose} width="large">
       <div className="database-import-result">
         <ShieldCheck size={28} />
-        <p>现有项目保持不变；文件中的项目、卡片、标注、二次整理和提纲已安全合并。</p>
+        <p>{result.safetyBackupPath ? '已补入缺少的记录，冲突时保留本地版本。' : '已将备份中的项目和记录导入本地资料库。'}</p>
         <div className="database-preview-summary database-result-summary">
           <section>
             <h3>来源内容</h3>
@@ -1232,12 +1234,12 @@ function DatabaseImportResultDialog({
             </dl>
           </section>
         </div>
-        <dl className="database-result-details">
+        {result.safetyBackupPath && <dl className="database-result-details">
           <div>
             <dt>合并前自动备份</dt>
             <dd title={result.safetyBackupPath}>{result.safetyBackupPath}</dd>
           </div>
-        </dl>
+        </dl>}
         {result.backupWarning ? (
           <p className="database-import-warning">{result.backupWarning}</p>
         ) : null}
@@ -1259,11 +1261,13 @@ function DatabaseImportResultDialog({
 
 function DatabaseImportPreviewDialog({
   pending,
+  hasProjects,
   busy,
   onConfirm,
   onClose
 }: {
   pending: { path: string; mode: 'database' | 'project'; preview: DatabaseImportPreview }
+  hasProjects: boolean
   busy: boolean
   onConfirm: (restoreLinks: boolean) => void
   onClose: () => void
@@ -1275,7 +1279,7 @@ function DatabaseImportPreviewDialog({
   return (
     <Modal
       title={projectOnly ? '导入项目预览' : '导入备份预览'}
-      subtitle={`已检查“${fileName(pending.path)}”；确认前请核对来源内容和预计合并结果。`}
+      subtitle={`已检查“${fileName(pending.path)}”，请核对导入内容。`}
       onClose={() => {
         if (!busy) onClose()
       }}
@@ -1293,12 +1297,15 @@ function DatabaseImportPreviewDialog({
           </dl>
         </section>
         <section>
-          <h3>预计合并结果</h3>
+          <h3>{hasProjects ? '预计合并结果' : '预计导入结果'}</h3>
           <dl>
             <div className="positive"><dt>新增记录</dt><dd>{preview.addedItemCount + additional}</dd></div>
-            <div><dt>合并到已有项目</dt><dd>{preview.mergedProjectCount}</dd></div>
-            <div><dt>跳过相同记录</dt><dd>{preview.skippedItemCount}</dd></div>
-            <div className={preview.conflictItemCount > additional ? 'warning' : ''}><dt>保留当前版本</dt><dd>{preview.conflictItemCount - additional}</dd></div>
+            <div><dt>新增项目</dt><dd>{preview.createdProjectCount}</dd></div>
+            {hasProjects && <>
+              <div><dt>合并到已有项目</dt><dd>{preview.mergedProjectCount}</dd></div>
+              <div><dt>跳过相同记录</dt><dd>{preview.skippedItemCount}</dd></div>
+              <div className={preview.conflictItemCount > additional ? 'warning' : ''}><dt>保留当前版本</dt><dd>{preview.conflictItemCount - additional}</dd></div>
+            </>}
             <div className={preview.missingPdfCount > 0 ? 'warning' : ''}><dt>缺失 PDF</dt><dd>{preview.missingPdfCount}</dd></div>
           </dl>
         </section>
@@ -1306,7 +1313,7 @@ function DatabaseImportPreviewDialog({
       <div className="database-preview-explanation">
         <ShieldCheck size={17} />
         <p>
-          导入前会自动备份。缺少的记录会补入，已有卡片保留当前笔记、标签和用途。
+          {hasProjects ? '导入前会自动备份。缺少的记录会补入，已有卡片保留当前笔记、标签和用途。' : '本地资料库为空。确认后将导入备份中的全部项目。'}
           {preview.preservedCardRelations > 0 && <>跳过 {preview.preservedCardRelations} 条旧标签或用途关联。</>}
           {preview.convertedNoteCount > 0 && <>跳过 {preview.convertedNoteCount} 条已转为卡片的笔记。</>}
         </p>

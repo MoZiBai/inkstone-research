@@ -358,7 +358,7 @@ pub struct PdfImportPreview {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseImportResult {
-    pub safety_backup_path: String,
+    pub safety_backup_path: Option<String>,
     pub missing_pdf_count: i64,
     pub source_project_count: i64,
     pub source_document_count: i64,

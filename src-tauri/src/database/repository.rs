@@ -4268,7 +4268,7 @@ mod tests {
             assert!(preview.source_card_count > 0);
             assert!(preview.added_item_count > 0);
             assert!(preview.conflict_item_count > 0);
-            assert_eq!(preview_paths.len() as i64, preview.source_document_count);
+            assert_eq!(preview_paths, vec![None]); // the local entry has no reachable PDF
             let (source_project_count, created_project_count) = target
                 .import_database(&exported_path, &safety_path)
                 .expect("import complete database");

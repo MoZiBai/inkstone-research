@@ -565,6 +565,9 @@ pub async fn export_database(
         let mut guard = repository.lock().map_err(|_| {
             crate::error::AppError::Validation("本地数据库状态不可用，请重新启动应用。".into())
         })?;
+        if !guard.has_projects()? {
+            return Err(AppError::Validation("当前没有可导出的项目。".into()));
+        }
         guard.export_database(&destination)?;
         guard.record_backup(&destination, "full", None, None)
     })
@@ -624,13 +627,7 @@ pub async fn preview_database_import(
         })?;
         let (mut preview, paths) =
             guard.preview_database_import(&source, &working_directory, project_only)?;
-        preview.missing_pdf_count = paths
-            .iter()
-            .filter(|path| {
-                path.as_deref()
-                    .is_none_or(|path| !managed_pdf_is_available(path, &pdf_library_directory))
-            })
-            .count() as i64;
+        preview.missing_pdf_count = missing_pdfs(&paths, &pdf_library_directory);
         Ok::<DatabaseImportPreview, crate::error::AppError>(preview)
     })
     .await
@@ -645,75 +642,7 @@ pub async fn import_database(
     restore_links: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<DatabaseImportResult> {
-    let source = PathBuf::from(source_path);
-    if paths_refer_to_same_file(&source, &state.database_path) {
-        return Err(crate::error::AppError::Validation(
-            "不能把应用正在使用的数据库作为导入文件。".into(),
-        ));
-    }
-    let (backup_directory, backup_warning, retention_days, retention_count) = {
-        let guard = state.lock()?;
-        let resolved = resolved_backup_directory(&guard, &state.backup_directory)?;
-        (
-            resolved.directory,
-            resolved.warning,
-            resolved.retention_days,
-            resolved.retention_count,
-        )
-    };
-    let safety_backup = backup_directory.join(format!(
-        "inkstone-before-import-{}-{}.db",
-        Utc::now().format("%Y%m%d-%H%M%S"),
-        &Uuid::new_v4().to_string()[..8]
-    ));
-    let repository = Arc::clone(&state.repository);
-    let pdf_library_directory = state.pdf_library_directory.clone();
-    let returned_safety_path = safety_backup.to_string_lossy().into_owned();
-    let (preview, cleanup) = tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = repository.lock().map_err(|_| {
-            crate::error::AppError::Validation("本地数据库状态不可用，请重新启动应用。".into())
-        })?;
-        let (mut preview, paths) = guard.apply_database_import(
-            &source,
-            &safety_backup,
-            false,
-            restore_links.unwrap_or(false),
-        )?;
-        preview.missing_pdf_count = paths
-            .iter()
-            .filter(|path| {
-                path.as_deref()
-                    .is_none_or(|path| !managed_pdf_is_available(path, &pdf_library_directory))
-            })
-            .count() as i64;
-        let cleanup =
-            guard.cleanup_automatic_backups(&backup_directory, retention_days, retention_count)?;
-        Ok::<(DatabaseImportPreview, BackupCleanupResult), crate::error::AppError>((
-            preview, cleanup,
-        ))
-    })
-    .await
-    .map_err(|error| {
-        crate::error::AppError::Validation(format!("数据库导入任务失败：{error}"))
-    })??;
-    Ok(DatabaseImportResult {
-        safety_backup_path: returned_safety_path,
-        missing_pdf_count: preview.missing_pdf_count,
-        source_project_count: preview.source_project_count,
-        source_document_count: preview.source_document_count,
-        source_card_count: preview.source_card_count,
-        source_annotation_count: preview.source_annotation_count,
-        source_outline_node_count: preview.source_outline_node_count,
-        source_item_count: preview.source_item_count,
-        created_project_count: preview.created_project_count,
-        merged_project_count: preview.merged_project_count,
-        added_item_count: preview.added_item_count,
-        skipped_item_count: preview.skipped_item_count,
-        conflict_item_count: preview.conflict_item_count,
-        backup_warning,
-        cleanup_deleted_count: cleanup.deleted_count,
-        cleanup_freed_bytes: cleanup.freed_bytes,
-    })
+    merge_database_file(&state, source_path, false, restore_links.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -722,75 +651,104 @@ pub async fn import_project_database(
     restore_links: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<DatabaseImportResult> {
+    merge_database_file(&state, source_path, true, restore_links.unwrap_or(false)).await
+}
+
+fn missing_pdfs(paths: &[Option<PathBuf>], library: &Path) -> i64 {
+    paths
+        .iter()
+        .filter(|path| {
+            path.as_deref()
+                .is_none_or(|path| !managed_pdf_is_available(path, library))
+        })
+        .count() as i64
+}
+
+async fn merge_database_file(
+    state: &AppState,
+    source_path: String,
+    project_only: bool,
+    restore_links: bool,
+) -> AppResult<DatabaseImportResult> {
     let source = PathBuf::from(source_path);
     if paths_refer_to_same_file(&source, &state.database_path) {
-        return Err(crate::error::AppError::Validation(
-            "不能把应用正在使用的数据库作为项目导入文件。".into(),
+        return Err(AppError::Validation(
+            "不能把应用正在使用的数据库作为导入文件。".into(),
         ));
     }
-    let (backup_directory, backup_warning, retention_days, retention_count) = {
-        let guard = state.lock()?;
-        let resolved = resolved_backup_directory(&guard, &state.backup_directory)?;
-        (
-            resolved.directory,
-            resolved.warning,
-            resolved.retention_days,
-            resolved.retention_count,
-        )
-    };
-    let safety_backup = backup_directory.join(format!(
-        "inkstone-before-project-import-{}-{}.db",
-        Utc::now().format("%Y%m%d-%H%M%S"),
-        &Uuid::new_v4().to_string()[..8]
-    ));
-    let repository = Arc::clone(&state.repository);
-    let pdf_library_directory = state.pdf_library_directory.clone();
-    let returned_safety_path = safety_backup.to_string_lossy().into_owned();
-    let (preview, cleanup) = tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = repository.lock().map_err(|_| {
-            crate::error::AppError::Validation("本地数据库状态不可用，请重新启动应用。".into())
-        })?;
-        let (mut preview, paths) = guard.apply_database_import(
-            &source,
-            &safety_backup,
-            true,
-            restore_links.unwrap_or(false),
-        )?;
-        preview.missing_pdf_count = paths
-            .iter()
-            .filter(|path| {
-                path.as_deref()
-                    .is_none_or(|path| !managed_pdf_is_available(path, &pdf_library_directory))
+    let default_directory = state.backup_directory.clone();
+    let library = state.pdf_library_directory.clone();
+    state
+        .run_repository(move |repo| {
+            let existing = repo.has_projects()?;
+            let settings = resolved_backup_directory(repo, &default_directory)?;
+            let kind = if project_only {
+                "project-import"
+            } else {
+                "import"
+            };
+            let safety_backup = settings.directory.join(format!(
+                "inkstone-before-{kind}-{}-{}.db",
+                Utc::now().format("%Y%m%d-%H%M%S"),
+                &Uuid::new_v4().to_string()[..8]
+            ));
+            let (preview, paths) =
+                repo.apply_database_import(&source, &safety_backup, project_only, restore_links)?;
+            // The import is already committed. Cleanup is independent of its success.
+            let mut warnings: Vec<_> = settings.warning.into_iter().collect();
+            let cleanup = if existing {
+                import_cleanup_result(
+                    repo.cleanup_automatic_backups(
+                        &settings.directory,
+                        settings.retention_days,
+                        settings.retention_count,
+                    ),
+                    &mut warnings,
+                )
+            } else {
+                BackupCleanupResult::default()
+            };
+            Ok(DatabaseImportResult {
+                safety_backup_path: existing.then(|| safety_backup.to_string_lossy().into_owned()),
+                missing_pdf_count: missing_pdfs(&paths, &library),
+                source_project_count: preview.source_project_count,
+                source_document_count: preview.source_document_count,
+                source_card_count: preview.source_card_count,
+                source_annotation_count: preview.source_annotation_count,
+                source_outline_node_count: preview.source_outline_node_count,
+                source_item_count: preview.source_item_count,
+                created_project_count: preview.created_project_count,
+                merged_project_count: preview.merged_project_count,
+                added_item_count: preview.added_item_count,
+                skipped_item_count: preview.skipped_item_count,
+                conflict_item_count: preview.conflict_item_count,
+                backup_warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
+                cleanup_deleted_count: cleanup.deleted_count,
+                cleanup_freed_bytes: cleanup.freed_bytes,
             })
-            .count() as i64;
-        let cleanup =
-            guard.cleanup_automatic_backups(&backup_directory, retention_days, retention_count)?;
-        Ok::<(DatabaseImportPreview, BackupCleanupResult), crate::error::AppError>((
-            preview, cleanup,
-        ))
-    })
-    .await
-    .map_err(|error| {
-        crate::error::AppError::Validation(format!("项目数据库导入任务失败：{error}"))
-    })??;
-    Ok(DatabaseImportResult {
-        safety_backup_path: returned_safety_path,
-        missing_pdf_count: preview.missing_pdf_count,
-        source_project_count: preview.source_project_count,
-        source_document_count: preview.source_document_count,
-        source_card_count: preview.source_card_count,
-        source_annotation_count: preview.source_annotation_count,
-        source_outline_node_count: preview.source_outline_node_count,
-        source_item_count: preview.source_item_count,
-        created_project_count: preview.created_project_count,
-        merged_project_count: preview.merged_project_count,
-        added_item_count: preview.added_item_count,
-        skipped_item_count: preview.skipped_item_count,
-        conflict_item_count: preview.conflict_item_count,
-        backup_warning,
-        cleanup_deleted_count: cleanup.deleted_count,
-        cleanup_freed_bytes: cleanup.freed_bytes,
-    })
+        })
+        .await
+}
+
+fn import_cleanup_result(
+    result: AppResult<BackupCleanupResult>,
+    warnings: &mut Vec<String>,
+) -> BackupCleanupResult {
+    match result {
+        Ok(cleanup) => {
+            if cleanup.failed_count > 0 {
+                warnings.push(format!(
+                    "导入已完成，另有 {} 份旧备份未能清理。",
+                    cleanup.failed_count
+                ));
+            }
+            cleanup
+        }
+        Err(error) => {
+            warnings.push(format!("导入已完成，清理旧备份时遇到问题。{error}"));
+            BackupCleanupResult::default()
+        }
+    }
 }
 
 #[tauri::command]
@@ -1282,7 +1240,98 @@ pub async fn move_outline_card(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::SessionBackupSchedule;
+    use super::*;
+
+    #[test]
+    fn first_import_has_no_empty_backup_or_missing_pdf_for_a_bibliography() -> AppResult<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-commands")
+            .join(Uuid::new_v4().to_string());
+        let backups = root.join("backups");
+        let library = root.join("pdfs");
+        fs::create_dir_all(&backups)?;
+        fs::create_dir_all(&library)?;
+        let source = root.join("project.db");
+        let path = root.join("local.db");
+        let mut project = Repository::open(Path::new(":memory:"))?;
+        let id = project.create_project(CreateProjectInput {
+            name: "导入测试".into(),
+            description: String::new(),
+            color: None,
+        })?;
+        project.create_document(
+            serde_json::from_value(serde_json::json!({
+                "projectId": id, "title": "只有书目"
+            }))
+            .unwrap(),
+        )?;
+        project.export_project_database(&id, &source)?;
+        let state = AppState::new(
+            Repository::open(&path)?,
+            path.clone(),
+            backups.clone(),
+            library.clone(),
+        );
+        let import = |single| {
+            tauri::async_runtime::block_on(merge_database_file(
+                &state,
+                source.to_string_lossy().into_owned(),
+                single,
+                false,
+            ))
+        };
+        let first = import(true)?;
+        assert_eq!(
+            (
+                first.created_project_count,
+                first.source_document_count,
+                first.missing_pdf_count
+            ),
+            (1, 1, 0)
+        );
+        assert!(first.safety_backup_path.is_none());
+        assert!(state.lock()?.backup_records()?.is_empty());
+        let repeat = import(false)?;
+        assert_eq!(
+            (
+                repeat.merged_project_count,
+                repeat.added_item_count,
+                repeat.missing_pdf_count
+            ),
+            (1, 0, 0)
+        );
+        let safety = PathBuf::from(repeat.safety_backup_path.expect("backup before merge"));
+        assert!(safety.is_file());
+        assert_eq!(state.lock()?.backup_records()?.len(), 1);
+        assert!(Repository::open(&safety)?.has_projects()?);
+        drop(state);
+        for file in [source, path, safety] {
+            fs::remove_file(file)?;
+        }
+        for dir in [library, backups, root] {
+            fs::remove_dir(dir)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn after_a_committed_import_cleanup_errors_are_warnings() {
+        let mut warnings = vec!["目录变更".into()];
+        let failed =
+            import_cleanup_result(Err(AppError::Validation("测试错误".into())), &mut warnings);
+        assert_eq!(failed.deleted_count, 0);
+        assert!(warnings[1].contains("测试错误"));
+        let partial = import_cleanup_result(
+            Ok(BackupCleanupResult {
+                deleted_count: 2,
+                freed_bytes: 50,
+                failed_count: 1,
+            }),
+            &mut warnings,
+        );
+        assert_eq!((partial.deleted_count, partial.freed_bytes), (2, 50));
+        assert!(warnings[2].contains("1 份旧备份"));
+    }
 
     #[test]
     fn session_schedule_starts_from_launch_and_repeats_after_each_due_time() {

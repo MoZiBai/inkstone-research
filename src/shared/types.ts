@@ -282,7 +282,7 @@ export interface ImportPdfResult {
 }
 
 export interface DatabaseImportResult {
-  safetyBackupPath: string
+  safetyBackupPath: string | null
   missingPdfCount: number
   sourceProjectCount: number
   sourceDocumentCount: number

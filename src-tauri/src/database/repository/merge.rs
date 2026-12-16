@@ -32,8 +32,10 @@ impl Repository {
             .parent()
             .ok_or_else(|| AppError::Validation("无法确定数据库导入目录。".into()))?;
         let prepared = prepare_database(source, directory, require_single_project)?;
-        self.export_database(safety_backup)?;
-        self.record_backup(safety_backup, "auto", None, Some(directory))?;
+        if self.has_projects()? {
+            self.export_database(safety_backup)?;
+            self.record_backup(safety_backup, "auto", None, Some(directory))?;
+        }
         merge_or_preview(&self.connection, &prepared.0, true, restore_links)
     }
 
@@ -239,7 +241,10 @@ fn plan_merge(db: &Connection, apply: bool, restore_links: bool) -> AppResult<Im
     let mut report = DatabaseImportPreview::default();
     let mut statement = db.prepare(
         "SELECT CASE WHEN d.id IS NULL THEN s.file_path ELSE d.file_path END
-         FROM incoming.documents s LEFT JOIN main.documents d ON d.id = s.id ORDER BY s.id",
+         FROM incoming.documents s LEFT JOIN main.documents d ON d.id = s.id
+         WHERE s.file_hash IS NOT NULL OR s.file_path IS NOT NULL
+            OR d.file_hash IS NOT NULL OR d.file_path IS NOT NULL
+         ORDER BY s.id",
     )?;
     let paths = statement
         .query_map([], |r| {
@@ -365,11 +370,15 @@ mod tests {
         assert_eq!(backup_problem(&source), None);
         {
             let mut repo = Repository::open(&local)?;
-            let (plan, _) = repo.preview_database_import(&source, &root, false)?;
+            let (plan, pdf_paths) = repo.preview_database_import(&source, &root, false)?;
             assert_eq!(plan.created_project_count, 2);
             assert_eq!(plan.source_annotation_count, 1);
+            assert_eq!(plan.source_document_count, 3);
+            assert_eq!(pdf_paths, vec![None]); // one missing file and two bibliographic entries
             assert!(!repo.has_projects()?);
             let (applied, _) = repo.apply_database_import(&source, &safety, false, false)?;
+            assert!(!safety.exists());
+            assert!(repo.backup_records()?.is_empty());
             assert_eq!(applied.added_item_count, plan.added_item_count);
         }
         let repo = Repository::open(&local)?;
@@ -433,7 +442,7 @@ mod tests {
         assert_eq!(Repository::open(&source)?.backup_records()?.len(), 1);
         fs::remove_file(&copy.path)?;
         fs::remove_dir(directory)?;
-        for file in [source, local, safety] {
+        for file in [source, local] {
             fs::remove_file(file)?;
         }
         fs::remove_dir(root)?;

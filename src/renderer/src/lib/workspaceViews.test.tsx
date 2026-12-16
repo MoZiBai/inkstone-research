@@ -44,7 +44,7 @@ describe('workspace view rendering boundaries', () => {
   })
   it('explains backup merge limits and retains import/export access even without registry data', () => {
     const noop = () => undefined
-    const html = renderToStaticMarkup(<DatabaseTransferDialog busy={false} managerBusy={false} manager={null} runtime={null} managerError={null}
+    const html = renderToStaticMarkup(<DatabaseTransferDialog hasProjects busy={false} managerBusy={false} manager={null} runtime={null} managerError={null}
       onImportBackup={noop} onExport={noop} onMerge={noop} onImportProject={noop} onRefresh={noop} onChooseDirectory={noop} onResetDirectory={noop}
       onUpdateRetention={noop} onUpdateInterval={noop} onCreateSnapshot={noop} onCleanup={noop} onRevealDirectory={noop} onRevealBackup={noop} onDeleteBackup={noop} onClose={noop} />)
     expect(html).toContain('备份与导入')
@@ -142,7 +142,7 @@ describe('workspace view rendering boundaries', () => {
     const noop = () => undefined
     const file = { id: 'one', kind: 'auto' as const, projectId: null, managed: false, path: 'inkstone-before-upgrade-v12-sample.db', createdAt: '',
       sizeBytes: 50, isAvailable: true, restoreProblem: null }
-    const html = renderToStaticMarkup(<DatabaseTransferDialog busy={false} managerBusy={false} manager={{
+    const html = renderToStaticMarkup(<DatabaseTransferDialog hasProjects busy={false} managerBusy={false} manager={{
       settings: { effectiveDirectory: 'backup', defaultDirectory: 'backup', customDirectory: null,
         retentionCount: 25, retentionDays: null, automaticIntervalMinutes: 30, lastAutomaticBackupAt: null,
         lastAutomaticBackupResult: null, directoryWarning: null, lastCleanupAt: null, lastCleanupResult: null },
