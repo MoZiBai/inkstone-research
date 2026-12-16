@@ -71,9 +71,9 @@ export function Modal({
         : dialog
       const focusable = Array.from(
         focusScope.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          'a[href], summary, button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
         )
-      ).filter((element) => element.offsetParent !== null)
+      ).filter((element) => element.offsetParent !== null && !element.closest('[inert]'))
       if (focusable.length === 0) {
         event.preventDefault()
         focusScope.focus()
@@ -95,7 +95,7 @@ export function Modal({
       document.removeEventListener('keydown', handleKeyDown)
       const index = modalStack.lastIndexOf(dialog)
       if (index >= 0) modalStack.splice(index, 1)
-      if (previousFocus?.isConnected) previousFocus.focus()
+      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true })
     }
   }, [requestClose])
 
@@ -126,7 +126,7 @@ export function Modal({
             <X size={17} />
           </button>
         </header>
-        <div className="modal-content" aria-busy={busy} inert={busy}>{children}</div>
+        <div className="modal-content" aria-busy={busy} inert={busy || confirmingDiscard}>{children}</div>
         {confirmingDiscard ? (
           <div className="modal-discard-shield" role="alertdialog" aria-modal="true" aria-label="放弃未保存的修改？">
             <div className="modal-discard-card">

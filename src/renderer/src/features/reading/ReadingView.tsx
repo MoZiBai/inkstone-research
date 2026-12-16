@@ -12,7 +12,6 @@ import {
   FolderPlus,
   FolderTree,
   Highlighter,
-  Library,
   Lightbulb,
   Link2,
   LoaderCircle,
@@ -40,7 +39,6 @@ import type {
   ReadingNoteKind,
   WorkspaceSnapshot
 } from '@shared/types'
-import { EmptyState } from '../../components/EmptyState'
 import { ContextMenu } from '../../components/ContextMenu'
 import { ConfirmDialog, Modal } from '../../components/Modal'
 import { api } from '../../lib/api'
@@ -201,10 +199,6 @@ export function ReadingView({
   const [documentFilter, setDocumentFilter] = usePersistentState<DocumentFilter>(`inkstone:document-filter:${snapshot.currentProjectId}`, 'all')
   const [documentSort, setDocumentSort] = usePersistentState<DocumentSort>(`inkstone:document-sort:${snapshot.currentProjectId}`, 'updated')
   const [documentRailCollapsed, setDocumentRailCollapsed] = usePersistentState(`inkstone:document-rail:${snapshot.currentProjectId}`, false)
-  const hiddenPanels = useMemo(() => ({
-    documents: documentRailCollapsed, inspector: inspectorCollapsed
-  }), [documentRailCollapsed, inspectorCollapsed])
-  const panelWidths = fitReadingPanelWidths(preferredWidths, layoutWidth, hiddenPanels)
   const [documentContextMenu, setDocumentContextMenu] = useState<{
     x: number
     y: number
@@ -231,6 +225,11 @@ export function ReadingView({
     () => snapshot.documents.find((document) => document.id === selectedDocumentId) ?? null,
     [selectedDocumentId, snapshot.documents]
   )
+  const inspectorHidden = inspectorCollapsed || !selectedDocument
+  const hiddenPanels = useMemo(() => ({
+    documents: documentRailCollapsed, inspector: inspectorHidden
+  }), [documentRailCollapsed, inspectorHidden])
+  const panelWidths = fitReadingPanelWidths(preferredWidths, layoutWidth, hiddenPanels)
   const documentCards = useMemo(
     () => snapshot.cards.filter((card) => card.documentId === selectedDocument?.id),
     [selectedDocument?.id, snapshot.cards]
@@ -841,6 +840,8 @@ export function ReadingView({
   const renderDocumentItem = (document: DocumentSummary): React.JSX.Element => (
     <button
       className={`document-item ${selectedDocument?.id === document.id ? 'active' : ''}`}
+      title={document.title}
+      aria-current={selectedDocument?.id === document.id ? 'true' : undefined}
       type="button"
       key={document.id}
       onClick={() => setSelectedDocumentId(document.id)}
@@ -859,8 +860,8 @@ export function ReadingView({
           {document.authors || '未知作者'}
           {document.year ? ` · ${document.year}` : ''}
         </small>
-        <em>
-          {document.fileAvailable ? 'PDF 可用' : document.filePath ? 'PDF 缺失' : '尚未连接 PDF'} · {document.cardCount} 张卡片
+        <em className={document.fileAvailable ? 'available' : 'unavailable'}>
+          {document.fileAvailable ? 'PDF' : document.filePath ? 'PDF 缺失' : '尚未连接 PDF'} · {document.cardCount} 张卡片
         </em>
       </span>
     </button>
@@ -869,20 +870,20 @@ export function ReadingView({
   return (
     <div
       data-operation-busy={importingPdfs ? 'true' : undefined}
-      className={`reading-layout ${resizingPanel ? 'resizing' : ''} ${documentRailCollapsed ? 'document-rail-collapsed' : ''} ${inspectorCollapsed ? 'inspector-hidden' : ''}`}
+      className={`reading-layout ${resizingPanel ? 'resizing' : ''} ${documentRailCollapsed ? 'document-rail-collapsed' : ''} ${inspectorHidden ? 'inspector-hidden' : ''}`}
       ref={readingLayoutRef}
       style={
         {
           '--document-rail-width': `${documentRailCollapsed ? 48 : panelWidths.documents}px`,
-          '--reading-inspector-width': `${inspectorCollapsed ? 0 : panelWidths.inspector}px`
+          '--reading-inspector-width': `${inspectorHidden ? 0 : panelWidths.inspector}px`
         } as React.CSSProperties
       }
     >
       <aside className="document-rail">
         <div className="panel-heading compact">
           <div>
-            <span className="eyebrow">项目文献</span>
-            <h2>{allActiveDocuments.length} 篇文献</h2>
+            <h2>项目文献</h2>
+            <span className="document-total">{allActiveDocuments.length} 篇</span>
           </div>
           <div className="document-rail-actions">
             <button
@@ -903,27 +904,31 @@ export function ReadingView({
             >
               <FolderPlus size={15} />
             </button>
-            <button
-              className="icon-button warm"
-              type="button"
-              onClick={() => beginImport()}
-              aria-label="导入 PDF"
-              title="导入 PDF"
-            >
-              <FilePlus2 size={16} />
-            </button>
-            <button
-              className="icon-button"
-              type="button"
-              onClick={beginCreateDocument}
-              aria-label="新增文献记录"
-              title="新增文献记录"
-            >
-              <FileText size={15} />
-            </button>
+            {selectedDocument ? (
+              <>
+                <button
+                  className="icon-button warm import-pdf-action"
+                  type="button"
+                  onClick={() => beginImport()}
+                  aria-label="导入 PDF"
+                  title="导入 PDF"
+                >
+                  <FilePlus2 size={16} /><span>导入 PDF</span>
+                </button>
+                <button
+                  className="icon-button"
+                  type="button"
+                  onClick={beginCreateDocument}
+                  aria-label="新增文献记录"
+                  title="新增文献记录"
+                >
+                  <FileText size={15} />
+                </button>
+              </>
+            ) : null}
           </div>
         </div>
-        <div className="document-list-tools">
+        <div className="document-list-tools" hidden={allActiveDocuments.length === 0 && !documentGroupingIsFiltered}>
           <label className="document-search-box">
             <Search size={14} />
             <input
@@ -933,7 +938,7 @@ export function ReadingView({
               title="搜索标题、作者、年份、期刊或 DOI"
               aria-label="搜索项目文献"
             />
-            <span>{activeDocuments.length}</span>
+            {documentGroupingIsFiltered && <span>{activeDocuments.length}</span>}
           </label>
           <div>
             <select
@@ -998,22 +1003,8 @@ export function ReadingView({
               ) : null}
             </section>
           ) : null}
-          {allActiveDocuments.length === 0 ? (
-            <EmptyState
-              icon={Library}
-              title="项目中还没有文献"
-              description="可以先导入 PDF，也可以只建立书目记录，稍后再连接文件。"
-              action={
-                <div className="empty-state-actions">
-                  <button className="button primary small" onClick={() => beginImport()}>
-                    <FilePlus2 size={14} /> 导入 PDF
-                  </button>
-                  <button className="button secondary small" onClick={beginCreateDocument}>
-                    新增文献记录
-                  </button>
-                </div>
-              }
-            />
+          {allActiveDocuments.length === 0 && !snapshot.documentGroups.length ? (
+            <p className="document-list-empty">新建分类，按主题整理文献</p>
           ) : null}
           {allActiveDocuments.length > 0 && activeDocuments.length === 0 ? (
             <p className="document-list-empty">没有符合当前搜索或筛选条件的文献。</p>
@@ -1095,28 +1086,17 @@ export function ReadingView({
               <BookOpen size={34} strokeWidth={1.35} />
             </span>
             <span className="eyebrow">
-              {selectedDocument.filePath ? 'PDF 管理副本缺失' : '连接本地 PDF'}
+              {selectedDocument.filePath ? '找不到 PDF 文件' : '连接本地 PDF'}
             </span>
             <h2>{selectedDocument.title}</h2>
             <p>
               {selectedDocument.filePath
-                ? '数据库中的阅读卡片、标注和原文坐标仍然完整。请选择这篇文献的 PDF 重新链接；原文件不会被修改。'
-                : '选择 PDF 后，砚台会保存一份本地副本。原文件不会被修改，摘录和批注单独保存。'}
+                ? '卡片、批注和原文位置已保留。重新链接同一份 PDF 即可继续阅读。'
+                : '连接后可在这里阅读和摘录。砚台会保存一份本地副本，原文件保持不变。'}
             </p>
             <button className="button primary" type="button" onClick={() => beginImport(selectedDocument)}>
               <Link2 size={15} /> {selectedDocument.filePath ? '重新链接 PDF' : '选择 PDF 文件'}
             </button>
-            <div className="phase-checks">
-              <span>
-                <CheckCircle2 size={15} /> 支持连续滚动与页码跳转
-              </span>
-              <span>
-                <CheckCircle2 size={15} /> 选中文字后可创建卡片
-              </span>
-              <span>
-                <CheckCircle2 size={15} /> 可保存高亮与下划线
-              </span>
-            </div>
           </div>
         ) : (
           <div className="pdf-placeholder">
@@ -1125,14 +1105,21 @@ export function ReadingView({
               <span />
               <BookOpen size={34} strokeWidth={1.35} />
             </span>
-            <span className="eyebrow">阅读台</span>
-            <h2>选择一篇文献开始阅读</h2>
-            <p>导入 PDF 后，可以在这里连续阅读、选区摘录，并保存高亮与下划线。</p>
+            <h2>{allActiveDocuments.length ? '选择一篇文献开始阅读' : '导入第一篇文献'}</h2>
+            <p>{allActiveDocuments.length ? '从左侧选择文献，继续上次阅读。' : '选中文字即可高亮、划线或摘录成卡片。'}</p>
+            <div className="empty-state-actions">
+              <button className="button primary" type="button" onClick={() => beginImport()}>
+                <FilePlus2 size={16} /> 导入 PDF
+              </button>
+              <button className="button secondary" type="button" onClick={beginCreateDocument} title="先填写书目信息，稍后连接 PDF">
+                <FileText size={16} /> 仅建书目
+              </button>
+            </div>
           </div>
         )}
       </section>
 
-      {!inspectorCollapsed ? <ReadingResizeHandle
+      {!inspectorHidden ? <ReadingResizeHandle
         panel="inspector"
         value={panelWidths.inspector}
         label="调整当前文献信息栏宽度"
@@ -1141,11 +1128,23 @@ export function ReadingView({
         onReset={() => resetPanelWidth('inspector')}
       /> : null}
 
-      <button className="reading-inspector-toggle icon-button" type="button" aria-label={inspectorCollapsed ? '展开阅读侧栏' : '收起阅读侧栏'} title={inspectorCollapsed ? '展开阅读侧栏' : '收起阅读侧栏'} onClick={() => setInspectorCollapsed((value) => !value)}>{inspectorCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button>
-      <aside className="reading-inspector" hidden={inspectorCollapsed}>
-        <div className="inspector-scope segmented-control" role="group" aria-label="侧栏内容范围">
-          <button className={inspectorScope === 'page' ? 'active' : ''} type="button" onClick={() => setInspectorScope('page')}>当前页</button>
-          <button className={inspectorScope === 'all' ? 'active' : ''} type="button" onClick={() => setInspectorScope('all')}>整篇文献</button>
+      {selectedDocument ? (
+        <button
+          className="reading-inspector-toggle icon-button"
+          type="button"
+          aria-label={inspectorCollapsed ? '展开阅读侧栏' : '收起阅读侧栏'}
+          title={inspectorCollapsed ? '展开阅读侧栏' : '收起阅读侧栏'}
+          onClick={() => setInspectorCollapsed((value) => !value)}
+        >
+          {inspectorCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+        </button>
+      ) : null}
+      <aside className="reading-inspector" hidden={inspectorHidden}>
+        <div className="inspector-scope-bar">
+          <div className="inspector-scope segmented-control" role="group" aria-label="侧栏内容范围">
+            <button className={inspectorScope === 'page' ? 'active' : ''} aria-pressed={inspectorScope === 'page'} type="button" onClick={() => setInspectorScope('page')}>当前页</button>
+            <button className={inspectorScope === 'all' ? 'active' : ''} aria-pressed={inspectorScope === 'all'} type="button" onClick={() => setInspectorScope('all')}>整篇文献</button>
+          </div>
         </div>
         {selectedDocument ? (
           <>
@@ -1161,20 +1160,20 @@ export function ReadingView({
                   <p className="reading-inspector-description">
                     {selectedDocument.isRemoved
                       ? selectedDocument.fileAvailable
-                        ? '这篇来源已从正常阅读列表移除；管理副本和原文定位仍可使用。'
-                        : '这篇来源已移除且 PDF 缺失；卡片和定位数据仍已保留。'
+                        ? '已从阅读列表移除，仍可查看 PDF 和保留的卡片。'
+                        : '已从阅读列表移除，PDF 文件缺失。卡片和原文位置已保留。'
                       : selectedDocument.fileAvailable
-                        ? '选择文字可建立卡片；高亮和下划线只写入本地数据库。'
+                        ? [selectedDocument.authors, selectedDocument.year].filter(Boolean).join(' · ') || '尚未填写作者和年份'
                         : selectedDocument.filePath
-                          ? 'PDF 管理副本缺失；研究数据已保留，可重新链接。'
+                          ? '找不到 PDF 文件，可重新链接。'
                           : '这篇文献还没有连接 PDF。'}
                   </p>
                   <div className="document-inspector-actions">
                     <button className="button secondary small" type="button" onClick={() => beginEditDocument(selectedDocument)}>
                       <FilePenLine size={14} /> 编辑书目信息
                     </button>
-                    <button className="button secondary small" type="button" onClick={() => setAssigningDocument(selectedDocument)}>
-                      <FolderInput size={14} /> {selectedGroupPath ?? '未分类'}
+                    <button className="button secondary small" type="button" title={selectedGroupPath ?? '调整文献分类'} onClick={() => setAssigningDocument(selectedDocument)}>
+                      <FolderInput size={14} /> <span>{selectedGroupPath ?? '未分类'}</span>
                     </button>
                     {selectedDocument.fileAvailable ? (
                       <button className="button secondary small" type="button" onClick={() => void revealDocument()}>
@@ -1292,7 +1291,7 @@ export function ReadingView({
                               <button
                                 className="reading-note-convert"
                                 type="button"
-                                title="使用现有制卡流程；转换成功后移除本笔记"
+                                title="保存为卡片后移除这条阅读笔记"
                                 onClick={() => createCardFromReadingNote(note)}
                               >
                                 <FilePlus2 size={12} /> 转为卡片
@@ -1407,12 +1406,7 @@ export function ReadingView({
               ) : null}
             </section>
           </>
-        ) : (
-          <div className="reading-inspector-empty-document">
-            <span className="eyebrow">当前文献</span>
-            <strong>尚未选择文献</strong>
-          </div>
-        )}
+        ) : null}
         {selectedDocument && (visibleNotes.length > inspectorLimit || (inspectorScope === 'all' ? documentCards.length : cardPagePartition.currentPageItems.length) > inspectorLimit || (inspectorScope === 'all' ? documentAnnotations.length : annotationPagePartition.currentPageItems.length) > inspectorLimit) ? <button className="button ghost compact" type="button" onClick={() => setInspectorLimit((limit) => limit + 30)}>再显示 30 条</button> : null}
       </aside>
 
@@ -2563,11 +2557,12 @@ function CreateCardDialog({
         tags.length > 0
       }
     >
-      <form onSubmit={(event) => void submit(event)}>
+      <form className="card-editor" onSubmit={(event) => void submit(event)} inert={saving}>
         <label className="field">
           <span>我的笔记</span>
           <textarea
-            rows={5}
+            data-initial-focus
+            rows={4}
             value={comment}
             onChange={(event) => setComment(event.target.value)}
             placeholder="记录这段材料为什么重要、如何使用或有哪些疑问……"
@@ -2576,14 +2571,13 @@ function CreateCardDialog({
         <label className="field excerpt-text-editor">
           <span>卡片摘录文字 <small>可修正 OCR 识别结果</small></span>
           <textarea
-            autoFocus
             required
-            rows={5}
+            rows={4}
             maxLength={50_000}
             value={displayText}
             onChange={(event) => setDisplayText(event.target.value)}
           />
-          <small>这里只调整卡片显示文字；PDF 原始选区、页码、高亮和定位不会改变。</small>
+          <small>校订仅影响卡片显示，原始选区和 PDF 定位会保留。</small>
         </label>
         <label className="field">
           <span>标签</span>

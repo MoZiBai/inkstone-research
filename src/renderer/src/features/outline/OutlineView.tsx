@@ -29,7 +29,7 @@ import { CardEditDialog } from '../../components/CardEditDialog'
 import { EmptyState } from '../../components/EmptyState'
 import { ConfirmDialog, Modal } from '../../components/Modal'
 import { api } from '../../lib/api'
-import { CardText } from '../../components/CardText'
+import { CardSourceLine, CardText } from '../../components/CardText'
 import { usePersistentSet, usePersistentState } from '../../lib/preferences'
 import { flattenOutline } from '../../lib/outline'
 import { outlineToMarkdown } from '../../lib/outlineExport'
@@ -203,10 +203,9 @@ export function OutlineView({
   return (
     <div className="workspace-view outline-view">
       <header className="view-heading">
-        <div>
-          <span className="eyebrow">用户自建结构</span>
+        <div className="view-title">
           <h1>写作提纲</h1>
-          <p>先选章节，再从右侧加入卡片。同一张卡片可用于多个章节。</p>
+          <span>{snapshot.outlineNodes.length} 个章节</span>
         </div>
         <div className="heading-actions">
         <button className="button secondary" type="button" disabled={snapshot.outlineNodes.length === 0} onClick={() => void copyOutline()} title="复制全部章节、笔记、摘录与来源，使用 Markdown 格式">
@@ -226,10 +225,9 @@ export function OutlineView({
         <section className="outline-paper">
           <div className="paper-title-row">
             <div>
-              <span className="eyebrow">结构草稿</span>
               <h2>章节与卡片</h2>
             </div>
-            <span>{snapshot.outlineNodes.length} 个章节节点</span>
+            <span>{snapshot.outlineLinks.length} 处引用</span>
           </div>
 
           {lastRemoval && (
@@ -291,12 +289,12 @@ export function OutlineView({
                   >
                     {canCollapse ? (collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />) : null}
                   </button>
-                  <span className="outline-index" style={{ borderColor: isSelected ? '#a35f43' : undefined }}>
+                  <span className="outline-index">
                     {number}
                   </span>
                   <div className="outline-copy">
                     <div className="outline-title-line">
-                      <h3>{node.title}</h3>
+                      <h3 title={node.title}>{node.title}</h3>
                       <span>{links.length} 张卡片</span>
                     </div>
                     {collapsed ? (
@@ -360,10 +358,7 @@ export function OutlineView({
                             title="打开卡片详情"
                           >
                             <CardText card={card} compact />
-                            <small>
-                              {card.documentAuthors || '未知作者'} · 第{' '}
-                              {card.printPage ?? card.pdfPage ?? '—'} 页
-                            </small>
+                            <CardSourceLine card={card} />
                             {link.note ? <em>{link.note}</em> : null}
                           </button>
                           <div className="evidence-actions">
@@ -440,8 +435,7 @@ export function OutlineView({
         <aside className="outline-card-pool">
           <div className="pool-heading">
             <div>
-              <span className="eyebrow">二次整理卡片</span>
-              <h2>选择卡片</h2>
+              <h2>从二次整理选卡</h2>
             </div>
             <span>{activeCards.length}</span>
           </div>
@@ -490,9 +484,7 @@ export function OutlineView({
                 usageTitles.length > 0 ? `已用于：${usageTitles.join('、')}` : '尚未进入提纲'
               return (
                 <article className="pool-card" key={card.id}>
-                  <span>
-                    {card.documentTitle} · {card.documentAuthors || '未知作者'} · {card.printPage ?? card.pdfPage ?? '—'}
-                  </span>
+                  <CardSourceLine card={card} />
                   <button className="pool-card-preview" type="button" onClick={() => setViewingCard(card)} title="查看卡片详情"><CardText card={card} compact /></button>
                   <div>
                     <small title={usageLabel}>{usageLabel}</small>
@@ -514,7 +506,7 @@ export function OutlineView({
                 </article>
               )
             })}
-            {activeCards.length > poolLimit ? <button className="button ghost" type="button" onClick={() => setPoolLimit((count) => count + 50)}>再显示 50 张 · 剩余 {activeCards.length - poolLimit} 张</button> : null}
+            {activeCards.length > poolLimit ? <button className="button ghost" type="button" onClick={() => setPoolLimit((count) => count + 50)}>再显示 {Math.min(50, activeCards.length - poolLimit)} 张 · 剩余 {activeCards.length - poolLimit} 张</button> : null}
             {activeCards.length === 0 ? (
               <div className="pool-card-empty">
                 {deferredCardQuery || poolCategory || poolDocument

@@ -122,8 +122,41 @@ describe('workspace view rendering boundaries', () => {
       currentReadingDocumentId="155" onLocateSynthesis={() => undefined} onOpenSource={() => undefined} />)
     expect(html.match(/class="document-group-header"/g)).toHaveLength(200)
     expect(html.match(/<article class="library-card /g)).toHaveLength(10)
-    expect(html.indexOf('<h2>文献155</h2>')).toBeLessThan(html.indexOf('<h2>文献0</h2>'))
-    expect(html).toContain('2000')
+    const titles = [...html.matchAll(/<h2[^>]*>([^<]+)<\/h2>/g)].map(match => match[1])
+    expect(titles[0]).toEqual('文献155')
+    expect(titles).toContain('文献0')
+    expect(html).toContain('全选 2000 张')
+  })
+  it('keeps the corrected quote, the reader’s comment and both page labels on excluded cards', () => {
+    const snapshot = fixture(1)
+    snapshot.cards[0] = { ...snapshot.cards[0]!, synthesisState: 'excluded', printPage: 'xii', isCorrected: true }
+    const html = renderToStaticMarkup(<SynthesisView snapshot={snapshot} runMutation={async () => true}
+      focusCardId={null} initialMode="excluded" onFocusHandled={() => undefined} onOpenSource={() => undefined} />)
+    expect(html).toContain('印刷 xii · PDF 1')
+    expect(html).toContain('自己的思考')
+    expect(html).toContain('摘录 · 已校订')
+    expect(html).toContain('恢复到二次整理')
+    expect(html).not.toContain('永久删除')
+  })
+  it('shows the actual retention rule and protects unavailable backups even when a previous schedule failed', () => {
+    const noop = () => undefined
+    const file = { id: 'one', kind: 'auto' as const, projectId: null, managed: false, path: 'one.db', createdAt: '',
+      sizeBytes: 50, isAvailable: true, restoreProblem: null }
+    const html = renderToStaticMarkup(<DatabaseTransferDialog busy={false} managerBusy={false} manager={{
+      settings: { effectiveDirectory: 'backup', defaultDirectory: 'backup', customDirectory: null,
+        retentionCount: 25, retentionDays: null, automaticIntervalMinutes: 30, lastAutomaticBackupAt: null,
+        lastAutomaticBackupResult: null, directoryWarning: null, lastCleanupAt: null, lastCleanupResult: null },
+      records: [file, { ...file, id: 'two', path: 'two.db', restoreProblem: '无法读取数据库' },
+        { ...file, id: 'three', path: 'three.db', isAvailable: false }], totalSizeBytes: 100
+    }} runtime={{ running: false, lastError: '备份目录不可写', nextBackupAt: null }} managerError={null}
+      onImportBackup={noop} onExport={noop} onMerge={noop} onImportProject={noop} onRefresh={noop} onChooseDirectory={noop} onResetDirectory={noop}
+      onUpdateRetention={noop} onUpdateInterval={noop} onCreateSnapshot={noop} onCleanup={noop} onRevealDirectory={noop} onRevealBackup={noop} onDeleteBackup={noop} onClose={noop} />)
+    expect(html).toContain('保留最近 25 份')
+    expect(html).toContain('备份目录不可写')
+    expect(html).toContain('1 份可导入 · 2 份不可用')
+    expect(html).toContain('无法读取数据库')
+    expect(html.match(/<button[^>]*disabled[^>]*>导入此备份/g)).toHaveLength(2)
+    expect(html).not.toContain('删除')
   })
 })
 

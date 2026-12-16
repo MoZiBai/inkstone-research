@@ -9,7 +9,8 @@ import {
   FileText,
   MoreHorizontal,
   Search,
-  Trash2
+  Trash2,
+  X
 } from 'lucide-react'
 import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import type { ProjectCardView, WorkspaceSnapshot } from '@shared/types'
@@ -191,10 +192,9 @@ export function LibraryView({
   return (
     <div className="workspace-view library-view">
       <header className="view-heading">
-        <div>
-          <span className="eyebrow">按来源回顾</span>
-          <h1>项目卡片库</h1>
-          <p>保存全部卡片；跨文献归类请前往“二次整理”。</p>
+        <div className="view-title">
+          <h1>卡片库</h1>
+          <span>{groups.length} 篇来源</span>
         </div>
         <div className="library-heading-actions">
           <button
@@ -202,8 +202,9 @@ export function LibraryView({
             type="button"
             disabled={filteredCards.length === 0}
             onClick={toggleVisibleSelection}
+            title={allVisibleSelected ? '取消选择' : `选择全部筛选结果 ${filteredCards.length} 张，包含折叠和未展开的卡片`}
           >
-            {allVisibleSelected ? '取消筛选结果选择' : `选择全部筛选结果 ${filteredCards.length} 张`}
+            {allVisibleSelected ? '取消全选' : `全选 ${filteredCards.length} 张`}
           </button>
           <div className="segmented-control library-state-filter" aria-label="卡片整理状态筛选">
             {(['all', 'active', 'excluded'] as const).map((state) => (
@@ -212,6 +213,7 @@ export function LibraryView({
                 type="button"
                 key={state}
                 onClick={() => setStateFilter(state)}
+                aria-pressed={stateFilter === state}
               >
                 {state === 'all' ? '全部' : state === 'active' ? '整理中' : '已剔除'}
                 <span>{cardStateCounts[state]}</span>
@@ -244,11 +246,12 @@ export function LibraryView({
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索引文、评论、作者或标签"
+              placeholder="搜索引文、笔记或标签"
+              aria-label="搜索引文、笔记、作者、年份或标签"
             />
-            <span>{filteredCards.length}</span>
+            {query && <span>{filteredCards.length}</span>}
           </label>
-          {query || sourceFilter || stateFilter !== 'all' ? <button className="button ghost small" type="button" onClick={() => { setQuery(''); setSourceFilter(''); setStateFilter('all') }}>清除筛选</button> : null}
+          {query || sourceFilter || stateFilter !== 'all' ? <button className="icon-button clear-filters" aria-label="清除筛选" title="清除筛选" type="button" onClick={() => { setQuery(''); setSourceFilter(''); setStateFilter('all') }}><X size={15} /></button> : null}
         </div>
       </header>
 
@@ -284,7 +287,7 @@ export function LibraryView({
                 <BookOpen size={17} />
               </span>
               <div>
-                <h2>{document.title}</h2>
+                <h2 title={document.title}>{document.title}</h2>
                 <p>
                   {document.authors || '未知作者'}
                   {document.year ? ` · ${document.year}` : ''}
@@ -337,9 +340,6 @@ export function LibraryView({
                               {role.name}
                             </span>
                           )) : null}
-                          {card.isCorrected ? (
-                            <span className="soft-pill">摘录已校订</span>
-                          ) : null}
                         </div>
                         <CardText card={card} />
                         <div className="tag-list">

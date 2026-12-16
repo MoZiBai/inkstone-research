@@ -104,7 +104,7 @@ export function CardEditDialog({
       placement={placement}
       hasUnsavedChanges={hasUnsavedChanges}
     >
-      <form onSubmit={submit} inert={saving}>
+      <form className="card-editor" onSubmit={submit} inert={saving}>
         <div className="card-detail-origin-row">
           <span className={`soft-pill origin-${card.originKind}`}>{originLabels[card.originKind]}</span>
           <span>PDF 第 {card.pdfPage ?? '—'} 页</span>
@@ -114,7 +114,7 @@ export function CardEditDialog({
           <textarea
             disabled={saving}
             data-initial-focus
-            rows={5}
+            rows={4}
             value={comment}
             onChange={(event) => setComment(event.target.value)}
             placeholder="记录这段材料为什么重要、如何使用或有哪些疑问……"
@@ -124,7 +124,7 @@ export function CardEditDialog({
           <span>卡片摘录文字 {isCorrected ? '· 已校订' : ''} <small>修改不会改变原始选区和 PDF 定位</small></span>
           <textarea
             required
-            rows={5}
+            rows={3}
             maxLength={50_000}
             value={displayText}
             onChange={(event) => setDisplayText(event.target.value)}
@@ -147,7 +147,7 @@ export function CardEditDialog({
             />
             <small>
               {card.printPageOverride
-                ? '当前显示使用单卡覆盖；清空并保存可恢复自动计算。'
+                ? '清空并保存后，将按文献设置自动计算。'
                 : card.printPage
                   ? `当前按文献映射自动计算为第 ${card.printPage} 页。`
                   : '当前文献尚未设置印刷页映射。'}
@@ -171,7 +171,7 @@ export function CardEditDialog({
               ))}
             </div>
           ) : (
-            <p className="field-hint">尚未建立可用的卡片用途；可以稍后在二次整理中设置。</p>
+            <p className="field-hint">可在二次整理中设置卡片用途。</p>
           )}
         </fieldset>
         </details>
@@ -193,7 +193,7 @@ export function CardEditDialog({
             </div>
           </div>
           <p className="field-hint">
-            来源：{card.documentTitle} · PDF 第 {card.pdfPage ?? '—'} 页 · 原文定位已保存
+            {card.documentTitle} · PDF 第 {card.pdfPage ?? '—'} 页{source.locatorJson && ' · 已保存原文位置'}
           </p>
           </> : sourceFailed ? <p role="alert">原文暂时无法读取。
             <button className="button ghost compact" type="button" onClick={() => setSourceAttempt((value) => value + 1)}>重试</button>

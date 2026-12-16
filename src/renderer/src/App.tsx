@@ -25,7 +25,6 @@ import {
   Scissors,
   Settings2,
   ShieldCheck,
-  Sparkles,
   Trash2,
   Type,
   TextSelect
@@ -120,6 +119,20 @@ export default function App(): React.JSX.Element {
   const [projectSort, setProjectSort] = usePersistentState<ProjectSort>('inkstone:project-sort', 'updated')
   const [projectSearchQuery, setProjectSearchQuery] = useState('')
   const [projectSearchFocused, setProjectSearchFocused] = useState(false)
+  const projectSearchRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const focusSearch = (event: KeyboardEvent): void => {
+      if ((!event.ctrlKey && !event.metaKey) || event.shiftKey || event.altKey ||
+          event.key.toLowerCase() !== 'k' || event.isComposing || event.defaultPrevented ||
+          !projectSearchRef.current || document.querySelector('[aria-modal="true"]')) return
+      event.preventDefault()
+      projectSearchRef.current.focus()
+      projectSearchRef.current.select()
+      setProjectSearchFocused(true)
+    }
+    window.addEventListener('keydown', focusSearch)
+    return () => window.removeEventListener('keydown', focusSearch)
+  }, [])
   const [projectSearchLimit, setProjectSearchLimit] = useState(8)
   const [searchCardId, setSearchCardId] = useState<string | null>(null)
   const [appContextMenu, setAppContextMenu] = useState<{
@@ -571,10 +584,10 @@ export default function App(): React.JSX.Element {
     >
       <aside className="sidebar">
         <header className="brand">
-          <span className="brand-seal">砚</span>
+          <span className="brand-seal" aria-hidden="true">砚</span>
           <span className="brand-copy">
             <strong>砚台</strong>
-            <small>RESEARCH DESK</small>
+            <small>INKSTONE</small>
           </span>
         </header>
 
@@ -585,6 +598,7 @@ export default function App(): React.JSX.Element {
             type="button"
             onClick={() => setProjectDialogMode('create')}
             aria-label="新建项目"
+            title="新建项目"
           >
             <Plus size={15} />
           </button>
@@ -632,12 +646,14 @@ export default function App(): React.JSX.Element {
               }`}
               key={project.id}
               type="button"
-              title={sidebarCollapsed ? project.name : undefined}
+              title={project.name}
+              aria-label={sidebarCollapsed ? project.name : undefined}
+              aria-current={project.id === snapshot.currentProjectId ? 'true' : undefined}
               onClick={() => void switchProject(project.id)}
               style={{ '--project-color': project.color } as React.CSSProperties}
             >
               <span className="project-icon">
-                <FolderKanban size={16} />
+                {sidebarCollapsed ? Array.from(project.name)[0] : <FolderKanban size={17} />}
               </span>
               <span className="project-navigation-copy">
                 <strong>{project.name}</strong>
@@ -652,6 +668,7 @@ export default function App(): React.JSX.Element {
           ) : null}
         </nav>
 
+        <div className="sidebar-landscape" aria-hidden="true" />
         <footer className="sidebar-footer">
           <button
             className="sidebar-collapse-button"
@@ -663,15 +680,13 @@ export default function App(): React.JSX.Element {
             {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
             <span>{sidebarCollapsed ? '展开项目栏' : '收起项目栏'}</span>
           </button>
-          <div className="local-database-status" title={mutating ? '正在保存更改' : '已保存的内容保留在本机'}>
+          <div className="local-database-status" role="status" title={mutating ? '正在保存更改' : '资料保存在本机，PDF 原件保持不变'}>
             <Database size={15} />
             <span>
-              <strong>本地资料库</strong>
-              <small>{mutating ? '正在保存更改…' : '已保存内容保留在本机'}</small>
+              <strong>{mutating ? '正在保存更改…' : '本地资料库'}</strong>
             </span>
             <i className={mutating ? 'saving' : ''} />
           </div>
-          <p>数据保存在本机应用目录；PDF 原件不会被修改。</p>
         </footer>
       </aside>
 
@@ -681,7 +696,7 @@ export default function App(): React.JSX.Element {
             <span className="project-color" style={{ backgroundColor: currentProject?.color }} />
             <div className="project-heading-copy">
               <div className="project-heading-title-row">
-                <h1>{currentProject?.name ?? '尚未创建阅读项目'}</h1>
+                <h1 title={currentProject?.name}>{currentProject?.name ?? '我的阅读空间'}</h1>
                 {currentProject ? (
                   <div
                     className="project-actions-anchor"
@@ -695,6 +710,8 @@ export default function App(): React.JSX.Element {
                       className={`project-manage-button ${showProjectActions ? 'active' : ''}`}
                       type="button"
                       aria-haspopup="menu"
+                      aria-label="项目操作"
+                      title="项目操作"
                       aria-expanded={showProjectActions}
                       onClick={() => setShowProjectActions((visible) => !visible)}
                     >
@@ -753,7 +770,7 @@ export default function App(): React.JSX.Element {
                   </div>
                 ) : null}
               </div>
-              <p>{currentProject?.description || '从阅读材料开始，积累自己的笔记与想法。'}</p>
+              {currentProject?.description && <p title={currentProject.description}>{currentProject.description}</p>}
             </div>
           </div>
           <div className="topbar-tools">
@@ -764,16 +781,19 @@ export default function App(): React.JSX.Element {
                 onBlur={(event) => {
                   if (!event.currentTarget.contains(event.relatedTarget)) setProjectSearchFocused(false)
                 }}
-                onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setProjectSearchFocused(false) } }}
+                onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); projectSearchRef.current?.blur(); setProjectSearchFocused(false) } }}
               >
                 <label>
                   <Search size={15} />
                   <input
+                    ref={projectSearchRef}
+                    aria-keyshortcuts="Control+k"
                     value={projectSearchQuery}
-                    onChange={(event) => setProjectSearchQuery(event.target.value)}
+                    onChange={(event) => { setProjectSearchQuery(event.target.value); setProjectSearchFocused(true) }}
                     placeholder="搜索当前项目"
                     aria-label="搜索当前项目的文献、卡片、阅读思考和批注"
                   />
+                  {!projectSearchQuery && <kbd aria-hidden="true">Ctrl K</kbd>}
                 </label>
                 {projectSearchOpen ? (
                   <div className="project-global-search-results">
@@ -876,9 +896,6 @@ export default function App(): React.JSX.Element {
             >
               <DatabaseBackup size={14} /> 备份与导入
             </button>
-            <span className="local-badge">
-              <Sparkles size={14} /> 本地优先
-            </span>
           </div>
         </header>
 
@@ -896,12 +913,13 @@ export default function App(): React.JSX.Element {
             return (
               <button
                 className={activeView === tab.id ? 'active' : ''}
+                aria-current={activeView === tab.id ? 'page' : undefined}
                 key={tab.id}
                 type="button"
                 disabled={!currentProject}
                 onClick={() => setActiveView(tab.id)}
               >
-                <Icon size={15} />
+                <Icon size={17} />
                 <span>{tab.label}</span>
                 <small>{count}</small>
               </button>

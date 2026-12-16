@@ -2,6 +2,7 @@ import {
   ArchiveX,
   ArrowLeft,
   ArrowRight,
+  ChevronLeft,
   ChevronDown,
   ChevronRight,
   ChevronsDown,
@@ -31,9 +32,10 @@ import { EmptyState } from '../../components/EmptyState'
 import { ConfirmDialog, Modal } from '../../components/Modal'
 import { api } from '../../lib/api'
 import { usePersistentSet, usePersistentState } from '../../lib/preferences'
-import { CardText } from '../../components/CardText'
+import { CardSourceLine, CardText } from '../../components/CardText'
 import { filterProjectCards, groupCardsByCategory } from '../../lib/workspaceCollections'
 import type { RunMutation } from '../../types'
+import { useBoardScroll } from './useBoardScroll'
 
 interface SynthesisViewProps {
   snapshot: WorkspaceSnapshot
@@ -189,7 +191,7 @@ export function SynthesisView({
     const card = snapshot.cards.find((candidate) => candidate.id === cardId)
     setDraggedCardId(null)
     setDragOverCategory(null)
-    if (!card || card.categoryId === categoryId) return
+    if (!card || card.synthesisState !== 'active' || card.categoryId === categoryId) return
     const succeeded = await runMutation(
       () => api.moveCard(card.id, categoryId),
       '卡片分类已更新。'
@@ -245,34 +247,44 @@ export function SynthesisView({
       return next
     })
   }
-
-  const boardColumnCount = Math.max(snapshot.categories.length, 1)
-  const boardMinimumWidth = snapshot.categories.reduce((total, category) => total + (!deferredQuery && collapsedCategoryIds.has(category.id) ? 170 : 280), 0) + (boardColumnCount - 1) * 12
+  const columnLayout = snapshot.categories.map((category) =>
+    !deferredQuery && collapsedCategoryIds.has(category.id) ? '164px' : 'minmax(var(--board-column-min), 1fr)'
+  ).join(' ')
+  const { board, edges, scrollColumn, dragNearEdge } = useBoardScroll(columnLayout, mode === 'active')
 
   return (
     <div className="workspace-view synthesis-view">
       <header className="view-heading synthesis-heading">
-        <div>
-          <span className="eyebrow">跨文献整理</span>
+        <div className="view-title">
           <h1>二次整理</h1>
-          <p>按主题归类不同文献的卡片；剔除的卡片仍保留在卡片库，也可随时恢复。</p>
+          {mode === 'active' && (edges.left || edges.right) ? (
+            <div className="board-navigation" role="group" aria-label="浏览整理分类">
+              <button className="icon-button" type="button" disabled={!edges.left} onClick={() => scrollColumn(-1)}
+                title="向左浏览分类" aria-label="向左浏览分类"><ChevronLeft size={16} /></button>
+              <button className="icon-button" type="button" disabled={!edges.right} onClick={() => scrollColumn(1)}
+                title="向右浏览分类" aria-label="向右浏览分类"><ChevronRight size={16} /></button>
+            </div>
+          ) : <span>{mode === 'active' ? `${snapshot.categories.length} 个分类` : `${visibleExcludedCards.length} 张已剔除`}</span>}
         </div>
         <div className="heading-actions">
-          <button className="button secondary" type="button" disabled={currentVisibleCards.length === 0} onClick={toggleVisibleSelection}>
-            {allVisibleSelected ? '取消筛选结果选择' : `选择全部筛选结果 ${currentVisibleCards.length} 张`}
+          <button className="button secondary" type="button" disabled={currentVisibleCards.length === 0} onClick={toggleVisibleSelection}
+            title={allVisibleSelected ? '取消选择' : `选择全部筛选结果 ${currentVisibleCards.length} 张，包含折叠和未展开的卡片`}>
+            {allVisibleSelected ? '取消全选' : `全选 ${currentVisibleCards.length} 张`}
           </button>
           <label className="search-box synthesis-search-box">
             <Search size={15} />
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索摘录、评论、作者或标签"
+              placeholder="搜索摘录、笔记或标签"
+              aria-label="搜索摘录、笔记、作者、年份或标签"
             />
-            <span>{mode === 'active' ? visibleActiveCards.length : visibleExcludedCards.length}</span>
+            {query && <span>{currentVisibleCards.length}</span>}
           </label>
           <div className="segmented-control">
             <button
               className={mode === 'active' ? 'active' : ''}
+              aria-pressed={mode === 'active'}
               type="button"
               onClick={() => changeMode('active')}
             >
@@ -280,17 +292,18 @@ export function SynthesisView({
             </button>
             <button
               className={mode === 'excluded' ? 'active' : ''}
+              aria-pressed={mode === 'excluded'}
               type="button"
               onClick={() => changeMode('excluded')}
             >
               已剔除 <span>{excludedCards.length}</span>
             </button>
           </div>
-          <button className="button secondary" type="button" onClick={() => setEditingCategory('new')}>
-            <Plus size={15} /> 新建分类
-          </button>
           <button className="button secondary" type="button" onClick={() => setShowResearchRoleManager(true)}>
             <SlidersHorizontal size={15} /> 卡片用途
+          </button>
+          <button className="button primary" type="button" onClick={() => setEditingCategory('new')}>
+            <Plus size={15} /> 新建分类
           </button>
         </div>
       </header>
@@ -304,14 +317,10 @@ export function SynthesisView({
       />
 
       {mode === 'active' ? (
-        <div className="board-scroll">
-          <div
-            className="synthesis-board"
-            style={{
-              gridTemplateColumns: snapshot.categories.map((category) => !deferredQuery && collapsedCategoryIds.has(category.id) ? '170px' : 'minmax(280px, 1fr)').join(' '),
-              minWidth: `${boardMinimumWidth}px`
-            }}
-          >
+        <div className="board-scroll" ref={board} onDragOver={(event) => {
+          if (draggedCardId) dragNearEdge(event.clientX)
+        }}>
+          <div className="synthesis-board" style={{ gridTemplateColumns: columnLayout }}>
             {snapshot.categories.map((category, categoryIndex) => {
               const categoryCards = cardsByCategory.get(category.id) ?? []
               const categoryCollapsed = !deferredQuery && collapsedCategoryIds.has(category.id)
@@ -323,7 +332,9 @@ export function SynthesisView({
                 <section
                   className={`board-column ${categoryCollapsed ? 'collapsed' : ''} ${dragOverCategory === category.id ? 'drag-over' : ''}`}
                   key={category.id}
+                  style={{ '--category-color': category.color } as React.CSSProperties}
                   onDragOver={(event) => {
+                    if (!draggedCardId) return
                     event.preventDefault()
                     event.dataTransfer.dropEffect = 'move'
                     setDragOverCategory(category.id)
@@ -335,16 +346,16 @@ export function SynthesisView({
                   }}
                   onDrop={(event) => {
                     event.preventDefault()
-                    const droppedCardId =
-                      event.dataTransfer.getData(synthesisCardTransferType) ||
-                      event.dataTransfer.getData('text/plain')
-                    void moveCard(category.id, droppedCardId)
+                    const transferred = event.dataTransfer.getData(synthesisCardTransferType) || event.dataTransfer.getData('text/plain')
+                    if (draggedCardId && (!transferred || transferred === draggedCardId)) {
+                      void moveCard(category.id, draggedCardId)
+                    }
                   }}
                 >
                   <header className="column-header">
                     <span className="column-color" style={{ backgroundColor: category.color }} />
                     <div>
-                      <h2>{category.name}</h2>
+                      <h2 title={category.name}>{category.name}</h2>
                       <span>{categoryCards.length} 张</span>
                     </div>
                     <div className="column-tools">
@@ -373,6 +384,7 @@ export function SynthesisView({
                         disabled={categoryIndex === 0}
                         onClick={() => void reorderCategory(category.id, -1)}
                         aria-label="分类左移"
+                        title="分类左移"
                       >
                         <ArrowLeft size={13} />
                       </button>
@@ -381,6 +393,7 @@ export function SynthesisView({
                         disabled={categoryIndex === snapshot.categories.length - 1}
                         onClick={() => void reorderCategory(category.id, 1)}
                         aria-label="分类右移"
+                        title="分类右移"
                       >
                         <ArrowRight size={13} />
                       </button>
@@ -388,6 +401,7 @@ export function SynthesisView({
                         type="button"
                         onClick={() => setEditingCategory(category)}
                         aria-label="编辑分类"
+                        title="编辑名称和颜色"
                       >
                         <Palette size={13} />
                       </button>
@@ -407,6 +421,8 @@ export function SynthesisView({
                           event.dataTransfer.effectAllowed = 'move'
                           event.dataTransfer.setData(synthesisCardTransferType, card.id)
                           event.dataTransfer.setData('text/plain', card.id)
+                          const preview = event.currentTarget.getBoundingClientRect()
+                          event.dataTransfer.setDragImage(event.currentTarget, event.clientX - preview.left, event.clientY - preview.top)
                         }}
                         onDragEnd={() => {
                           setDraggedCardId(null)
@@ -426,11 +442,9 @@ export function SynthesisView({
                             aria-label={`选择卡片：${card.displayText.slice(0, 40)}`}
                           />
                         </label>
-                        <button className="synthesis-drag-handle icon-button" type="button" draggable aria-label="拖动卡片到其他分类" title="拖动分类，也可使用卡片下方的分类选择"><GripVertical size={14} /></button>
-                        <div className="synthesis-card-source">
-                          <span title={card.documentTitle}>{card.documentTitle} · {card.documentAuthors || '未知作者'}</span>
-                          <span>{card.printPage ? `印刷 ${card.printPage} · ` : ''}PDF {card.pdfPage ?? '—'}</span>
-                        </div>
+                        <button className="synthesis-drag-handle icon-button" type="button" draggable aria-label="拖动卡片到其他分类" title="拖动卡片到其他分类"><GripVertical size={16} /></button>
+                        <div className="synthesis-card-source" title={card.documentTitle}>{card.documentTitle}</div>
+                        <CardSourceLine card={card} showTitle={false} />
                         <CardText card={card} />
                         {card.tags.length ? <div className="tag-list">{card.tags.map((tag) => <span key={tag}>{tag}</span>)}</div> : null}
                         <div className="card-meta-row">
@@ -514,7 +528,6 @@ export function SynthesisView({
         </div>
       ) : (
         <div className="excluded-list">
-          {visibleExcludedCards.length > excludedLimit ? <button className="button ghost" type="button" onClick={() => setExcludedLimit((count) => count + 50)}>再显示 50 张已剔除卡片</button> : null}
           {visibleExcludedCards.slice(0, Math.max(excludedLimit, focusCardId ? visibleExcludedCards.findIndex((card) => card.id === focusCardId) + 1 : 0)).map((card) => {
             const previousCategory = card.categoryId ? categoryById.get(card.categoryId) : undefined
             return (
@@ -539,11 +552,9 @@ export function SynthesisView({
                 <div className="excluded-icon">
                   <ArchiveX size={18} />
                 </div>
-                <div>
-                  <span>
-                    {card.documentAuthors || '未知作者'} · 第 {card.printPage ?? card.pdfPage ?? '—'} 页
-                  </span>
-                  <blockquote>{card.displayText}</blockquote>
+                <div className="excluded-card-content">
+                  <CardSourceLine card={card} />
+                  <CardText card={card} compact />
                   <p>剔除前分类：{previousCategory?.name ?? '待归类'}</p>
                 </div>
                 <button
@@ -561,6 +572,11 @@ export function SynthesisView({
               </article>
             )
           })}
+          {visibleExcludedCards.length > excludedLimit ? (
+            <button className="button ghost" type="button" onClick={() => setExcludedLimit((count) => count + 50)}>
+              再显示 {Math.min(50, visibleExcludedCards.length - excludedLimit)} 张 · 剩余 {visibleExcludedCards.length - excludedLimit} 张
+            </button>
+          ) : null}
           {visibleExcludedCards.length === 0 ? (
             <EmptyState
               icon={Layers3}
