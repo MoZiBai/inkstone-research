@@ -14,7 +14,41 @@ pub struct PreparedPdf {
     pub reused_managed_file: bool,
 }
 
+pub fn inspect_pdf_hash(path: &Path) -> AppResult<String> {
+    let mut file = File::open(path)?;
+    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut hash = Sha256::new();
+    let mut first = true;
+    loop {
+        let n = file.read(&mut buffer)?;
+        if first
+            && !buffer[..n.min(1024)]
+                .windows(5)
+                .any(|window| window == b"%PDF-")
+        {
+            return Err(AppError::Validation(
+                "未找到 PDF 文件头，请重新选择。".into(),
+            ));
+        }
+        first = false;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+#[cfg(test)]
 pub fn prepare_pdf_copy(source_path: &Path, library_directory: &Path) -> AppResult<PreparedPdf> {
+    prepare_verified_pdf_copy(source_path, library_directory, None)
+}
+
+pub fn prepare_verified_pdf_copy(
+    source_path: &Path,
+    library_directory: &Path,
+    expected: Option<&str>,
+) -> AppResult<PreparedPdf> {
     let source_path = source_path.canonicalize()?;
     if !source_path.is_file() {
         return Err(AppError::Validation("选择的 PDF 文件不存在。".into()));
@@ -29,7 +63,7 @@ pub fn prepare_pdf_copy(source_path: &Path, library_directory: &Path) -> AppResu
 
     fs::create_dir_all(library_directory)?;
     let temporary_path = library_directory.join(format!(".import-{}.tmp", Uuid::new_v4()));
-    let result = copy_and_hash(&source_path, &temporary_path, library_directory);
+    let result = copy_and_hash(&source_path, &temporary_path, library_directory, expected);
     if result.is_err() {
         let _ = fs::remove_file(&temporary_path);
     }
@@ -40,6 +74,7 @@ fn copy_and_hash(
     source_path: &Path,
     temporary_path: &Path,
     library_directory: &Path,
+    expected: Option<&str>,
 ) -> AppResult<PreparedPdf> {
     let mut source = File::open(source_path)?;
     let mut temporary = OpenOptions::new()
@@ -74,8 +109,18 @@ fn copy_and_hash(
     drop(temporary);
 
     let file_hash = format!("{:x}", hasher.finalize());
+    if expected.is_some_and(|hash| hash != file_hash) {
+        return Err(AppError::Validation(
+            "文件在选择后发生变化，请重新选择 PDF。".into(),
+        ));
+    }
     let managed_path = library_directory.join(format!("{file_hash}.pdf"));
     let reused_managed_file = if managed_path.exists() {
+        if inspect_pdf_hash(&managed_path)? != file_hash {
+            return Err(AppError::Validation(
+                "文献库中的同名副本内容已变化，请先移走该副本，再重新链接。".into(),
+            ));
+        }
         fs::remove_file(temporary_path)?;
         true
     } else {

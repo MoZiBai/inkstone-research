@@ -3,7 +3,7 @@ use std::time::Duration;
 use crate::error::{AppError, AppResult};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 pub fn migrate_database(connection: &mut Connection) -> AppResult<()> {
     let current_version: i64 =
@@ -435,6 +435,43 @@ pub fn migrate_database(connection: &mut Connection) -> AppResult<()> {
         )?;
         connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
+    if current_version < 14 {
+        for table in ["reading_notes", "pdf_annotations"] {
+            let has_hash: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name='source_hash')",
+                [table],
+                |row| row.get(0),
+            )?;
+            if !has_hash {
+                connection.execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN source_hash TEXT;
+                     UPDATE {table} SET source_hash = COALESCE(
+                       (SELECT e.source_hash FROM source_excerpts e
+                        WHERE e.document_id={table}.document_id AND e.pdf_page={table}.page_number
+                          AND e.locator_json={table}.locator_json AND e.raw_text={table}.selected_text
+                          AND e.source_hash IS NOT NULL LIMIT 1),
+                       (SELECT d.file_hash FROM documents d WHERE d.id={table}.document_id))
+                     WHERE page_number IS NOT NULL;"
+                ))?;
+                if table == "reading_notes" {
+                    connection.execute_batch(
+                        "ALTER TABLE reading_notes ADD COLUMN context_before TEXT NOT NULL DEFAULT '';
+                         ALTER TABLE reading_notes ADD COLUMN context_after TEXT NOT NULL DEFAULT '';"
+                    )?;
+                }
+            }
+        }
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS document_versions (
+              document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+              file_hash TEXT NOT NULL, file_path TEXT,
+              print_page_pdf_anchor INTEGER, print_page_number_anchor INTEGER, saved_at TEXT NOT NULL,
+              PRIMARY KEY(document_id, file_hash)
+            );
+            CREATE INDEX IF NOT EXISTS idx_pd_document ON project_documents(document_id);"
+        )?;
+        connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
     transaction.commit()?;
     Ok(())
 }
@@ -740,11 +777,12 @@ mod tests {
                   role TEXT NOT NULL,
                   created_at TEXT NOT NULL
                 );
-                CREATE TABLE documents (
-                  id TEXT PRIMARY KEY
-                );
+                CREATE TABLE documents (id TEXT PRIMARY KEY, file_hash TEXT);
+                CREATE TABLE reading_notes (id TEXT PRIMARY KEY, document_id TEXT, page_number INTEGER, locator_json TEXT, selected_text TEXT);
+                CREATE TABLE pdf_annotations (id TEXT PRIMARY KEY, document_id TEXT, page_number INTEGER, locator_json TEXT, selected_text TEXT);
                 CREATE TABLE source_excerpts (
                   id TEXT PRIMARY KEY,
+                  document_id TEXT, pdf_page INTEGER, locator_json TEXT, raw_text TEXT, source_hash TEXT,
                   print_page TEXT
                 );
                 CREATE TABLE app_metadata (

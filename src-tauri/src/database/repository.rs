@@ -143,7 +143,11 @@ impl Repository {
                        d.print_page_pdf_anchor, d.print_page_number_anchor,
                        pd.group_id, pd.sort_order,
                        COUNT(pc.id) AS card_count,
-                       d.created_at, d.updated_at
+                       d.created_at, d.updated_at,
+                       (SELECT json_group_array(p.name) FROM project_documents other
+                        JOIN projects p ON p.id=other.project_id WHERE other.document_id=d.id),
+                       (SELECT v.file_path FROM document_versions v WHERE v.document_id=d.id
+                        AND v.file_hash IS NOT d.file_hash ORDER BY v.saved_at DESC LIMIT 1)
                 FROM project_documents pd
                 JOIN documents d ON d.id = pd.document_id
                 LEFT JOIN source_excerpts se ON se.document_id = d.id
@@ -156,6 +160,9 @@ impl Repository {
             )?;
             let rows = statement.query_map(params![project_id], |row| {
                 Ok(DocumentSummary {
+                    shared_projects: serde_json::from_str(&row.get::<_, String>(21)?)
+                        .unwrap_or_default(),
+                    previous_pdf_path: row.get(22)?,
                     id: row.get(0)?,
                     title: row.get(1)?,
                     authors: row.get(2)?,
@@ -264,6 +271,10 @@ impl Repository {
                        CASE
                          WHEN NULLIF(TRIM(pc.print_page_override), '') IS NOT NULL
                            THEN TRIM(pc.print_page_override)
+                         WHEN se.source_hash IS NOT NULL AND se.source_hash IS NOT d.file_hash THEN
+                           (SELECT CAST(v.print_page_number_anchor + se.pdf_page - v.print_page_pdf_anchor AS TEXT)
+                            FROM document_versions v WHERE v.document_id=d.id AND v.file_hash=se.source_hash
+                              AND v.print_page_number_anchor + se.pdf_page - v.print_page_pdf_anchor >= 1)
                          WHEN d.print_page_pdf_anchor IS NOT NULL
                           AND d.print_page_number_anchor IS NOT NULL
                           AND se.pdf_page IS NOT NULL
@@ -372,7 +383,7 @@ impl Repository {
             let mut statement = self.connection.prepare(
                 r#"
                 SELECT id, project_id, document_id, kind, page_number, color,
-                       selected_text, locator_json, comment, created_at, updated_at
+                       selected_text, locator_json, comment, created_at, updated_at, source_hash
                 FROM pdf_annotations
                 WHERE project_id = ?1
                 ORDER BY document_id, page_number, created_at
@@ -380,6 +391,7 @@ impl Repository {
             )?;
             let rows = statement.query_map(params![project_id], |row| {
                 Ok(PdfAnnotation {
+                    source_hash: row.get(11)?,
                     id: row.get(0)?,
                     project_id: row.get(1)?,
                     document_id: row.get(2)?,
@@ -402,7 +414,7 @@ impl Repository {
             let mut statement = self.connection.prepare(
                 r#"
                 SELECT id, project_id, document_id, kind, content, selected_text,
-                       page_number, locator_json, created_at, updated_at
+                       page_number, locator_json, created_at, updated_at, source_hash, context_before, context_after
                 FROM reading_notes
                 WHERE project_id = ?1
                 ORDER BY document_id, created_at DESC
@@ -410,6 +422,9 @@ impl Repository {
             )?;
             let rows = statement.query_map(params![project_id], |row| {
                 Ok(ReadingNote {
+                    source_hash: row.get(10)?,
+                    context_before: row.get(11)?,
+                    context_after: row.get(12)?,
                     id: row.get(0)?,
                     project_id: row.get(1)?,
                     document_id: row.get(2)?,
@@ -603,7 +618,7 @@ impl Repository {
             transaction.execute("DELETE FROM documents WHERE id = ?1", params![document_id])?;
             if let Some(path) = file_path {
                 let path_references: i64 = transaction.query_row(
-                    "SELECT COUNT(*) FROM documents WHERE file_path = ?1",
+                    "SELECT (SELECT COUNT(*) FROM documents WHERE file_path=?1) + (SELECT COUNT(*) FROM document_versions WHERE file_path=?1)",
                     params![path],
                     |row| row.get(0),
                 )?;
@@ -960,7 +975,7 @@ impl Repository {
             )?;
             if let Some(path) = file_path {
                 let path_references: i64 = transaction.query_row(
-                    "SELECT COUNT(*) FROM documents WHERE file_path = ?1",
+                    "SELECT (SELECT COUNT(*) FROM documents WHERE file_path=?1) + (SELECT COUNT(*) FROM document_versions WHERE file_path=?1)",
                     params![path],
                     |row| row.get(0),
                 )?;
@@ -989,6 +1004,33 @@ impl Repository {
         Ok(())
     }
 
+    pub fn inspect_pdf_import(
+        &self,
+        project_id: &str,
+        hash: &str,
+    ) -> AppResult<crate::models::PdfImportPreview> {
+        ensure_project_exists(&self.connection, project_id)?;
+        Ok(self.connection.query_row(
+            "SELECT d.id, d.title,d.authors,d.year,d.journal,d.doi,pd.removed_at IS NOT NULL
+             FROM (SELECT 1) LEFT JOIN documents d ON d.file_hash=?1
+             LEFT JOIN project_documents pd ON pd.document_id=d.id AND pd.project_id=?2
+             ORDER BY pd.project_id IS NULL, pd.removed_at IS NOT NULL, d.created_at,d.id LIMIT 1",
+            params![hash, project_id],
+            |r| {
+                Ok(crate::models::PdfImportPreview {
+                    file_hash: hash.to_owned(),
+                    existing_document_id: r.get(0)?,
+                    existing_title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    existing_authors: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    existing_year: r.get(3)?,
+                    existing_journal: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    existing_doi: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    removed: r.get(6)?,
+                })
+            },
+        )?)
+    }
+
     pub fn register_imported_pdf(
         &mut self,
         input: &ImportPdfInput,
@@ -1011,6 +1053,14 @@ impl Repository {
         )?;
         ensure_project_exists(&self.connection, &input.project_id)?;
 
+        if input
+            .expected_hash
+            .as_deref()
+            .is_some_and(|expected| expected != file_hash)
+        {
+            return Err(AppError::Validation("文件已变化，请重新选择 PDF。".into()));
+        }
+        let existing = self.inspect_pdf_import(&input.project_id, file_hash)?;
         let now = timestamp();
         let managed_path = managed_path.to_string_lossy().into_owned();
         let transaction = self.connection.transaction()?;
@@ -1037,15 +1087,30 @@ impl Repository {
                 )
                 .optional()?
                 .ok_or_else(|| AppError::NotFound("当前项目中的文献".into()))?;
-            if current_file_path.is_some() && !allow_missing_pdf_relink {
-                return Err(AppError::Validation(
-                    "这篇文献已经连接 PDF；为避免改变已有摘录的来源，本阶段不允许直接替换。".into(),
-                ));
-            }
-            relinked_document = current_file_path.is_some();
+            relinked_document = current_file_path.is_some() || allow_missing_pdf_relink;
             hash_changed = current_file_hash
                 .as_deref()
                 .is_some_and(|current_hash| current_hash != file_hash);
+            if hash_changed {
+                if input.expected_hash.as_deref() != Some(file_hash)
+                    || input.replace_hash != current_file_hash
+                {
+                    return Err(AppError::Validation(
+                        "所选 PDF 与原文件不同，请先核对版本和共享此文献的项目。".into(),
+                    ));
+                }
+                transaction.execute(
+                    "INSERT OR REPLACE INTO document_versions
+                       (document_id,file_hash,file_path,print_page_pdf_anchor,print_page_number_anchor,saved_at)
+                     SELECT id,file_hash,file_path,print_page_pdf_anchor,print_page_number_anchor,?2
+                     FROM documents WHERE id=?1", params![target_document_id,now])?;
+                transaction.execute(
+                    "UPDATE documents SET (print_page_pdf_anchor,print_page_number_anchor) =
+                      (SELECT print_page_pdf_anchor,print_page_number_anchor FROM document_versions
+                       WHERE document_id=?1 AND file_hash=?2) WHERE id=?1",
+                    params![target_document_id, file_hash],
+                )?;
+            }
             transaction.execute(
                 r#"
                     UPDATE documents
@@ -1073,14 +1138,10 @@ impl Repository {
                 ],
             )?;
             (target_document_id.to_owned(), false)
-        } else if let Some(existing_id) = transaction
-            .query_row(
-                "SELECT id FROM documents WHERE file_hash = ?1 ORDER BY created_at LIMIT 1",
-                params![file_hash],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-        {
+        } else if let Some(existing_id) = existing.existing_document_id {
+            relinked_document = transaction.execute(
+                "UPDATE documents SET file_path=?1,updated_at=?2 WHERE id=?3 AND file_path IS NOT ?1",
+                params![managed_path, now, existing_id])? > 0 || !reused_managed_file;
             (existing_id, true)
         } else {
             let document_id = Uuid::new_v4().to_string();
@@ -1120,6 +1181,11 @@ impl Repository {
             params![input.project_id, document_id],
             |row| row.get(0),
         )?;
+        let restored_document = transaction.execute(
+            "UPDATE project_documents SET removed_at=NULL
+             WHERE project_id=?1 AND document_id=?2 AND removed_at IS NOT NULL",
+            params![input.project_id, document_id],
+        )? > 0;
         if already_linked == 0 {
             let sort_order: i64 = transaction.query_row(
                 "SELECT COALESCE(MAX(sort_order), 0) + 1000 FROM project_documents WHERE project_id = ?1",
@@ -1137,6 +1203,7 @@ impl Repository {
         transaction.commit()?;
 
         Ok(ImportPdfResult {
+            restored_document,
             document_id,
             reused_managed_file,
             reused_document,
@@ -1790,6 +1857,7 @@ impl Repository {
                 SELECT kind FROM reading_notes
                 WHERE id = ?1 AND project_id = ?2 AND document_id = ?3
                   AND selected_text = ?4 AND page_number = ?5 AND locator_json = ?6
+                  AND (source_hash IS NULL OR source_hash IS ?7)
                 "#,
                     params![
                         note_id,
@@ -1797,7 +1865,8 @@ impl Repository {
                         input.document_id,
                         input.raw_text,
                         input.pdf_page,
-                        input.locator_json
+                        input.locator_json,
+                        source_hash
                     ],
                     |row| row.get::<_, String>(0),
                 )
@@ -1814,14 +1883,15 @@ impl Repository {
                 SELECT id
                 FROM source_excerpts
                 WHERE document_id = ?1 AND raw_text = ?2 AND pdf_page = ?3
-                  AND locator_json = ?4
+                  AND locator_json = ?4 AND source_hash IS ?5
                 LIMIT 1
                 "#,
                 params![
                     input.document_id,
                     input.raw_text,
                     input.pdf_page,
-                    input.locator_json
+                    input.locator_json,
+                    source_hash
                 ],
                 |row| row.get::<_, String>(0),
             )
@@ -1946,8 +2016,8 @@ impl Repository {
             r#"
             INSERT INTO pdf_annotations
               (id, project_id, document_id, kind, page_number, color,
-               selected_text, locator_json, comment, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
+               selected_text, locator_json, comment, created_at, updated_at, source_hash)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, (SELECT file_hash FROM documents WHERE id=?3))
             "#,
             params![
                 id,
@@ -2023,8 +2093,9 @@ impl Repository {
             r#"
             INSERT INTO reading_notes
               (id, project_id, document_id, kind, content, selected_text,
-               page_number, locator_json, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+               page_number, locator_json, created_at, updated_at, source_hash, context_before, context_after)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9,
+               (SELECT file_hash FROM documents WHERE id=?3 AND ?7 IS NOT NULL), ?10, ?11)
             "#,
             params![
                 note_id,
@@ -2035,7 +2106,9 @@ impl Repository {
                 selected_text,
                 input.page_number,
                 input.locator_json.trim(),
-                now
+                now,
+                input.context_before,
+                input.context_after
             ],
         )?;
         Ok(note_id)
@@ -2956,6 +3029,11 @@ const IMPORT_TABLES: &[ImportTableSpec] = &[
         columns: &["id", "title", "authors", "year", "file_path", "file_hash", "created_at", "updated_at", "journal", "volume", "issue", "pages", "doi", "publisher", "metadata_raw", "print_page_pdf_anchor", "print_page_number_anchor"],
     },
     ImportTableSpec {
+        table: "document_versions",
+        identity: "d.document_id IS s.document_id AND d.file_hash IS s.file_hash",
+        columns: &["document_id", "file_hash", "file_path", "print_page_pdf_anchor", "print_page_number_anchor", "saved_at"],
+    },
+    ImportTableSpec {
         table: "document_groups",
         identity: "d.id IS s.id OR (d.project_id IS s.project_id AND d.parent_id IS s.parent_id AND d.name IS s.name)",
         columns: &["id", "project_id", "parent_id", "name", "sort_order", "created_at", "updated_at"],
@@ -3003,12 +3081,12 @@ const IMPORT_TABLES: &[ImportTableSpec] = &[
     ImportTableSpec {
         table: "pdf_annotations",
         identity: "d.id IS s.id",
-        columns: &["id", "project_id", "document_id", "kind", "page_number", "color", "selected_text", "locator_json", "comment", "created_at", "updated_at"],
+        columns: &["id", "project_id", "document_id", "kind", "page_number", "color", "selected_text", "locator_json", "comment", "created_at", "updated_at", "source_hash"],
     },
     ImportTableSpec {
         table: "reading_notes",
         identity: "d.id IS s.id",
-        columns: &["id", "project_id", "document_id", "kind", "content", "selected_text", "page_number", "locator_json", "created_at", "updated_at"],
+        columns: &["id", "project_id", "document_id", "kind", "content", "selected_text", "page_number", "locator_json", "created_at", "updated_at", "source_hash", "context_before", "context_after"],
     },
     ImportTableSpec {
         table: "outline_nodes",
@@ -3069,6 +3147,9 @@ fn validate_database_file(path: &Path) -> AppResult<Connection> {
     }
     if version >= 9 {
         required_tables.push("document_groups");
+    }
+    if version >= 14 {
+        required_tables.push("document_versions");
     }
     for table in required_tables {
         let exists: i64 = connection.query_row(
@@ -3408,7 +3489,7 @@ fn ensure_selection_highlight(
             SELECT id
             FROM pdf_annotations
             WHERE project_id = ?1 AND document_id = ?2 AND kind = 'highlight'
-              AND page_number = ?3 AND locator_json = ?4
+              AND page_number = ?3 AND locator_json = ?4 AND source_hash IS (SELECT file_hash FROM documents WHERE id=?2)
             LIMIT 1
             "#,
             params![project_id, document_id, page_number, locator_json],
@@ -3424,8 +3505,8 @@ fn ensure_selection_highlight(
         r#"
         INSERT INTO pdf_annotations
           (id, project_id, document_id, kind, page_number, color,
-           selected_text, locator_json, comment, created_at, updated_at)
-        VALUES (?1, ?2, ?3, 'highlight', ?4, '#e8bd55', ?5, ?6, '', ?7, ?7)
+           selected_text, locator_json, comment, created_at, updated_at, source_hash)
+        VALUES (?1, ?2, ?3, 'highlight', ?4, '#e8bd55', ?5, ?6, '', ?7, ?7, (SELECT file_hash FROM documents WHERE id=?3))
         "#,
         params![
             annotation_id,
@@ -3904,6 +3985,8 @@ mod tests {
             .expect("attach test PDF metadata");
         let note_id = repository
             .create_reading_note(CreateReadingNoteInput {
+                context_before: String::new(),
+                context_after: String::new(),
                 project_id: "seed-project-tombs".into(),
                 document_id: "seed-document-space".into(),
                 kind: "critique".into(),
@@ -3950,6 +4033,8 @@ mod tests {
             .expect("attach test PDF metadata");
         let note_id = repository
             .create_reading_note(CreateReadingNoteInput {
+                context_before: String::new(),
+                context_after: String::new(),
                 project_id: "seed-project-tombs".into(),
                 document_id: "seed-document-space".into(),
                 kind: "insight".into(),
@@ -4053,6 +4138,8 @@ mod tests {
                 .expect("store corrected excerpt text");
             let note_id = source
                 .create_reading_note(CreateReadingNoteInput {
+                    context_before: String::new(),
+                    context_after: String::new(),
                     project_id: "seed-project-tombs".into(),
                     document_id: "seed-document-space".into(),
                     kind: "insight".into(),
@@ -4259,6 +4346,90 @@ mod tests {
     }
 
     #[test]
+    fn relink_verifies_both_versions_restores_previous_mapping_and_reactivates_document(
+    ) -> AppResult<()> {
+        let mut repo = Repository::memory()?;
+        repo.connection.execute_batch(
+            "UPDATE documents SET file_hash='old',file_path='old.pdf' WHERE id='seed-document-space';
+             UPDATE source_excerpts SET source_hash='old' WHERE document_id='seed-document-space';
+             INSERT OR IGNORE INTO project_documents(project_id,document_id,sort_order,created_at)
+               VALUES ('seed-project-regions','seed-document-space',10,'now');")?;
+        let mut input: ImportPdfInput = serde_json::from_value(serde_json::json!({
+            "projectId":"seed-project-tombs","targetDocumentId":"seed-document-space",
+            "sourcePath":"new.pdf","title":"原书目","expectedHash":"new"
+        }))
+        .unwrap();
+        let change = |repo: &mut Repository, input: &ImportPdfInput, hash: &str| {
+            repo.register_imported_pdf(input, Path::new(&format!("{hash}.pdf")), hash, false, false)
+        };
+        assert!(change(&mut repo, &input, "new").is_err());
+        let shared = repo
+            .get_workspace(Some("seed-project-regions"))?
+            .documents
+            .into_iter()
+            .find(|d| d.id == "seed-document-space")
+            .unwrap();
+        assert_eq!(shared.shared_projects.len(), 2);
+        assert_eq!(shared.file_hash.as_deref(), Some("old"));
+        input.replace_hash = Some("old".into());
+        assert!(change(&mut repo, &input, "different").is_err());
+        assert!(change(&mut repo, &input, "new")?.hash_changed);
+        let changed = repo.get_workspace(Some("seed-project-tombs"))?;
+        let doc = changed
+            .documents
+            .iter()
+            .find(|d| d.id == "seed-document-space")
+            .unwrap();
+        assert!(doc.print_page_number_anchor.is_none());
+        assert_eq!(doc.previous_pdf_path.as_deref(), Some("old.pdf"));
+        assert_eq!(
+            changed
+                .cards
+                .iter()
+                .find(|c| c.id == "seed-card-1")
+                .unwrap()
+                .print_page
+                .as_deref(),
+            Some("103")
+        );
+        input.replace_hash = Some("new".into());
+        input.expected_hash = Some("old".into());
+        assert!(change(&mut repo, &input, "old")?.hash_changed);
+        let original = repo.get_workspace(Some("seed-project-tombs"))?;
+        assert_eq!(
+            original
+                .documents
+                .iter()
+                .find(|d| d.id == "seed-document-space")
+                .unwrap()
+                .print_page_number_anchor,
+            Some(103)
+        );
+        repo.connection.execute_batch(
+            "UPDATE project_documents SET removed_at='now' WHERE document_id='seed-document-space';
+             UPDATE documents SET file_path='previous-folder.pdf' WHERE id='seed-document-space';",
+        )?;
+        assert!(
+            repo.inspect_pdf_import("seed-project-tombs", "old")?
+                .removed
+        );
+        input.target_document_id = None;
+        let result = change(&mut repo, &input, "old")?;
+        assert!(result.restored_document && result.reused_document && result.relinked_document);
+        assert!(
+            repo.inspect_pdf_import("seed-project-regions", "old")?
+                .removed
+        );
+        assert!(
+            !repo
+                .inspect_pdf_import("seed-project-tombs", "old")?
+                .removed
+        );
+        assert_eq!(repo.pdf_path(&result.document_id)?, Path::new("old.pdf"));
+        Ok(())
+    }
+
+    #[test]
     fn relinking_a_missing_pdf_preserves_existing_excerpts_and_reports_hash_change() {
         let mut repository = Repository::memory().expect("memory database");
         repository
@@ -4282,6 +4453,8 @@ mod tests {
                     project_id: "seed-project-tombs".into(),
                     source_path: "replacement.pdf".into(),
                     target_document_id: Some("seed-document-space".into()),
+                    expected_hash: Some("new-hash".into()),
+                    replace_hash: Some("old-hash".into()),
                     title: "从墓葬空间看社会关系的形成".into(),
                     authors: "陈明远".into(),
                     year: Some(2022),
@@ -4332,6 +4505,8 @@ mod tests {
         let locator_json = r#"{"version":1,"page":9,"coordinateSpace":"page-normalized","rects":[{"x":0.12,"y":0.24,"width":0.38,"height":0.04}]}"#;
         let note_id = repository
             .create_reading_note(CreateReadingNoteInput {
+                context_before: String::new(),
+                context_after: String::new(),
                 project_id: "seed-project-tombs".into(),
                 document_id: "seed-document-space".into(),
                 kind: "critique".into(),
@@ -4952,6 +5127,8 @@ mod tests {
                 .expect("customize source card");
             let note_id = source
                 .create_reading_note(CreateReadingNoteInput {
+                    context_before: String::new(),
+                    context_after: String::new(),
                     project_id: "seed-project-tombs".into(),
                     document_id: "seed-document-space".into(),
                     kind: "critique".into(),
@@ -5276,6 +5453,8 @@ mod tests {
                         project_id: project_id.clone(),
                         source_path: source_path.to_string_lossy().into_owned(),
                         target_document_id: None,
+                        expected_hash: None,
+                        replace_hash: None,
                         title: "一篇用于测试的 PDF".into(),
                         authors: "测试作者".into(),
                         year: Some(2024),
@@ -5335,6 +5514,8 @@ mod tests {
                         project_id: second_project_id.clone(),
                         source_path: source_path.to_string_lossy().into_owned(),
                         target_document_id: None,
+                        expected_hash: None,
+                        replace_hash: None,
                         title: "同一篇 PDF".into(),
                         authors: "另一处显示".into(),
                         year: Some(2024),

@@ -9,7 +9,7 @@ export function selectionFromReadingNote(note: ReadingNote): PdfSelection | null
     pageNumber: note.pageNumber,
     text: note.selectedText,
     locator,
-    contextBefore: '',
-    contextAfter: ''
+    contextBefore: note.contextBefore ?? '',
+    contextAfter: note.contextAfter ?? ''
   }
 }

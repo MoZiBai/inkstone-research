@@ -25,8 +25,8 @@ use crate::models::{
     WorkspaceSnapshot,
 };
 use crate::pdf_files::{
-    discard_managed_pdf, managed_pdf_is_available, prepare_pdf_copy, read_managed_pdf,
-    reveal_managed_pdf,
+    discard_managed_pdf, inspect_pdf_hash, managed_pdf_is_available, prepare_verified_pdf_copy,
+    read_managed_pdf, reveal_managed_pdf,
 };
 
 pub struct AppState {
@@ -344,7 +344,12 @@ pub async fn get_workspace(
             }
             None => guard.get_workspace(project_id.as_deref())?,
         };
+        drop(guard);
         for document in &mut snapshot.documents {
+            document.previous_pdf_path = document
+                .previous_pdf_path
+                .take()
+                .filter(|path| managed_pdf_is_available(Path::new(path), &pdf_directory));
             document.file_available = document
                 .file_path
                 .as_deref()
@@ -486,6 +491,19 @@ pub async fn move_document_to_group(
 }
 
 #[tauri::command]
+pub async fn inspect_pdf_import(
+    source_path: String,
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::models::PdfImportPreview> {
+    let hash =
+        tauri::async_runtime::spawn_blocking(move || inspect_pdf_hash(Path::new(&source_path)))
+            .await
+            .map_err(|error| AppError::Validation(format!("PDF 检查失败（{error}）")))??;
+    state.lock()?.inspect_pdf_import(&project_id, &hash)
+}
+
+#[tauri::command]
 pub async fn import_pdf(
     input: ImportPdfInput,
     state: State<'_, AppState>,
@@ -500,9 +518,10 @@ pub async fn import_pdf(
         false
     };
     let source_path = PathBuf::from(&input.source_path);
+    let expected = input.expected_hash.clone();
     let library_directory = state.pdf_library_directory.clone();
     let prepared = tauri::async_runtime::spawn_blocking(move || {
-        prepare_pdf_copy(&source_path, &library_directory)
+        prepare_verified_pdf_copy(&source_path, &library_directory, expected.as_deref())
     })
     .await
     .map_err(|error| AppError::Validation(format!("PDF 导入任务失败：{error}")))??;

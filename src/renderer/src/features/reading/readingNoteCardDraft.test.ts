@@ -22,7 +22,9 @@ const linkedNote: ReadingNote = {
 
 describe('selectionFromReadingNote', () => {
   it('reuses the linked PDF text, page, and locator for the existing card flow', () => {
-    const selection = selectionFromReadingNote(linkedNote)
+    const selection = selectionFromReadingNote({ ...linkedNote, contextBefore: '前一句', contextAfter: '后一句' })
+    expect(selection?.contextBefore).toBe('前一句')
+    expect(selection?.contextAfter).toBe('后一句')
     expect(selection?.text).toBe('作者的原始论断')
     expect(selection?.pageNumber).toBe(7)
     expect(selection?.locator.rects).toHaveLength(1)

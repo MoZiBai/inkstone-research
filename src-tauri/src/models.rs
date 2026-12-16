@@ -17,6 +17,8 @@ pub struct ProjectSummary {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSummary {
+    pub shared_projects: Vec<String>,
+    pub previous_pdf_path: Option<String>,
     pub id: String,
     pub title: String,
     pub authors: String,
@@ -113,6 +115,7 @@ pub struct ProjectCardView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfAnnotation {
+    pub source_hash: Option<String>,
     pub id: String,
     pub project_id: String,
     pub document_id: String,
@@ -129,6 +132,9 @@ pub struct PdfAnnotation {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadingNote {
+    pub source_hash: Option<String>,
+    pub context_before: String,
+    pub context_after: String,
     pub id: String,
     pub project_id: String,
     pub document_id: String,
@@ -229,6 +235,8 @@ pub struct CreateDocumentInput {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPdfInput {
+    pub expected_hash: Option<String>,
+    pub replace_hash: Option<String>,
     pub project_id: String,
     pub source_path: String,
     pub target_document_id: Option<String>,
@@ -319,11 +327,25 @@ pub struct MoveDocumentToGroupInput {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPdfResult {
+    pub restored_document: bool,
     pub document_id: String,
     pub reused_managed_file: bool,
     pub reused_document: bool,
     pub relinked_document: bool,
     pub hash_changed: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfImportPreview {
+    pub file_hash: String,
+    pub existing_document_id: Option<String>,
+    pub existing_title: String,
+    pub existing_authors: String,
+    pub existing_year: Option<i64>,
+    pub existing_journal: String,
+    pub existing_doi: String,
+    pub removed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -491,6 +513,10 @@ pub struct UpdatePdfAnnotationInput {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateReadingNoteInput {
+    #[serde(default)]
+    pub context_before: String,
+    #[serde(default)]
+    pub context_after: String,
     pub project_id: String,
     pub document_id: String,
     pub kind: String,

@@ -34,7 +34,7 @@ interface LibraryViewProps {
   runMutation: RunMutation
   currentReadingDocumentId: string | null
   onLocateSynthesis: (cardId: string, excluded: boolean) => void
-  onOpenSource: (documentId: string, page: number | null, locatorJson: string) => void
+  onOpenSource: (documentId: string, page: number | null, locatorJson: string, sourceHash?: string | null) => void
   onGoReading?: () => void
 }
 
@@ -356,7 +356,7 @@ export function LibraryView({
                         <div className="card-actions">
                           <button
                             type="button"
-                            onClick={() => onOpenSource(card.documentId, card.pdfPage, card.locatorJson)}
+                            onClick={() => onOpenSource(card.documentId, card.pdfPage, card.locatorJson, card.sourceHash)}
                           >
                             <FileText size={14} /> 查看原文
                           </button>
@@ -430,7 +430,8 @@ export function LibraryView({
               onSelect: () => onOpenSource(
                 cardContextMenu.card.documentId,
                 cardContextMenu.card.pdfPage,
-                cardContextMenu.card.locatorJson
+                cardContextMenu.card.locatorJson,
+                cardContextMenu.card.sourceHash
               )
             },
             {
@@ -474,7 +475,7 @@ export function LibraryView({
             }))}
           onSave={saveCard}
           onClose={() => setEditingCard(null)}
-          onOpenSource={() => { setEditingCard(null); onOpenSource(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson) }}
+          onOpenSource={() => { setEditingCard(null); onOpenSource(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson, editingCard.sourceHash) }}
         />
       ) : null}
       {deletingCard ? (

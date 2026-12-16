@@ -31,6 +31,7 @@ import type {
   DocumentGroup,
   DocumentSummary,
   ImportPdfResult,
+  PdfImportPreview,
   PdfAnnotation,
   PdfAnnotationKind,
   PdfLocator,
@@ -62,7 +63,7 @@ import {
   parseBibliography,
   type ParsedBibliography
 } from './bibliographyParser'
-import { titleAfterPdfSelection } from './pdfImportDraft'
+import { metadataAfterSelection, samePdfVersion } from './pdfImportDraft'
 import { parsePdfLocator, type PdfSelection } from './pdfLocator'
 import { partitionItemsByPage } from './readingPageItems'
 import {
@@ -87,6 +88,7 @@ import {
 const PdfViewer = lazy(async () => ({ default: (await import('./PdfViewer')).PdfViewer }))
 
 export interface ReadingFocusRequest {
+  sourceHash?: string | null
   token: number
   documentId: string
   page: number | null
@@ -161,6 +163,7 @@ export function ReadingView({
   const [importSourcePaths, setImportSourcePaths] = useState<string[]>([])
   const [pdfImportAttempts, setPdfImportAttempts] = useState<PdfImportAttempt[]>([])
   const [importingPdfs, setImportingPdfs] = useState(false)
+  const [importPreview, setImportPreview] = useState<PdfImportPreview | null>(null)
   const [metadata, setMetadata] = useState<MetadataDraft>(EMPTY_METADATA)
   const [pendingCard, setPendingCard] = useState<{
     selection: PdfSelection
@@ -235,6 +238,15 @@ export function ReadingView({
     () => snapshot.readingNotes.filter((note) => note.documentId === selectedDocument?.id),
     [selectedDocument?.id, snapshot.readingNotes]
   )
+  const versionCards = useMemo(() => documentCards.filter((item) =>
+    samePdfVersion(selectedDocument?.fileHash, item.sourceHash)), [documentCards, selectedDocument?.fileHash])
+  const versionAnnotations = useMemo(() => documentAnnotations.filter((item) =>
+    samePdfVersion(selectedDocument?.fileHash, item.sourceHash)), [documentAnnotations, selectedDocument?.fileHash])
+  const hasOtherVersions = versionCards.length !== documentCards.length ||
+    versionAnnotations.length !== documentAnnotations.length ||
+    documentNotes.some((item) => !samePdfVersion(selectedDocument?.fileHash, item.sourceHash))
+  const focusMismatch = !!focusRequest && focusRequest.documentId === selectedDocument?.id &&
+    !samePdfVersion(selectedDocument.fileHash, focusRequest.sourceHash)
   const cardPagePartition = useMemo(
     () => partitionItemsByPage(documentCards, currentPdfPage, (card) => card.pdfPage),
     [currentPdfPage, documentCards]
@@ -305,8 +317,11 @@ export function ReadingView({
     onFocusHandled?.()
   }, [onFocusHandled])
   useEffect(() => {
-    if (selectedDocument && focusRequest?.documentId === selectedDocument.id && !selectedDocument.fileAvailable) completeFocusRequest()
-  }, [focusRequest, selectedDocument, completeFocusRequest])
+    if (focusMismatch) {
+      notify('这条记录来自另一版本的 PDF。请在文献信息中重新链接原文件后定位。', 'warning')
+      completeFocusRequest()
+    } else if (selectedDocument && focusRequest?.documentId === selectedDocument.id && !selectedDocument.fileAvailable) completeFocusRequest()
+  }, [focusRequest, selectedDocument, completeFocusRequest, focusMismatch, notify])
 
   useEffect(() => {
     if (snapshot.documents.some((document) => document.id === selectedDocumentId)) return
@@ -452,12 +467,14 @@ export function ReadingView({
   const focusDocumentLocation = (
     documentId: string,
     page: number | null,
-    locatorJson: string
+    locatorJson: string,
+    sourceHash?: string | null
   ): void => {
     setSelectedDocumentId(documentId)
     setFocusRequest({
       token: nextFocusToken(),
       documentId,
+      sourceHash,
       page,
       locator: page ? parsePdfLocator(locatorJson, page) : null
     })
@@ -466,6 +483,7 @@ export function ReadingView({
   const beginImport = (targetDocument?: DocumentSummary): void => {
     const target = targetDocument ?? null
     setImportTargetDocumentId(target?.id ?? null)
+    setImportPreview(null)
     setImportSourcePaths([])
     setPdfImportAttempts([])
     setMetadata(target ? metadataFromDocument(target) : { ...EMPTY_METADATA })
@@ -477,9 +495,9 @@ export function ReadingView({
     setShowDocumentDialog(true)
   }
 
-  const choosePdf = async (): Promise<void> => {
+  const choosePdf = async (previous?: string): Promise<void> => {
     try {
-      const selected = await open({
+      const selected = previous ?? await open({
         title: '选择要导入的 PDF',
         multiple: importTargetDocumentId === null,
         directory: false,
@@ -487,16 +505,21 @@ export function ReadingView({
       })
       const paths = typeof selected === 'string' ? [selected] : selected
       if (!paths || paths.length === 0) return
+      if (!snapshot.currentProjectId) return
+      setImportingPdfs(true)
+      const preview = paths.length === 1 ? await api.inspectPdfImport(paths[0] as string, snapshot.currentProjectId) : null
+      setImportPreview(preview)
       setImportSourcePaths(paths)
       setPdfImportAttempts([])
       if (paths.length === 1) {
-        setMetadata((current) => ({
-          ...current,
-          title: titleAfterPdfSelection(paths[0] as string, importTargetDocumentId, current.title)
-        }))
+        setMetadata((current) => metadataAfterSelection(paths[0] as string, importSourcePaths[0], importTargetDocumentId, current, EMPTY_METADATA))
+      } else {
+        setMetadata({ ...EMPTY_METADATA })
       }
     } catch (error) {
       notify(normalizeError(error), 'error')
+    } finally {
+      setImportingPdfs(false)
     }
   }
 
@@ -525,7 +548,7 @@ export function ReadingView({
                 title,
                 status: 'success',
                 documentId: result.documentId,
-                message: result.reusedDocument ? '已关联现有文献' : '导入成功'
+                message: result.restoredDocument ? '已恢复到阅读列表' : result.reusedDocument ? '已关联现有文献' : '导入成功'
               })
             } catch (error) {
               attempts.push({
@@ -555,9 +578,8 @@ export function ReadingView({
     const targetDocument = snapshot.documents.find(
       (document) => document.id === importTargetDocumentId
     )
-    const relinkingMissingPdf = Boolean(
-      targetDocument?.filePath && !targetDocument.fileAvailable
-    )
+    if (!importPreview || importingPdfs) return
+    setImportingPdfs(true)
     const resultHolder: { value: ImportPdfResult | null } = { value: null }
     const succeeded = await runMutation(
       async () => {
@@ -565,18 +587,22 @@ export function ReadingView({
           projectId: snapshot.currentProjectId as string,
           sourcePath: importSourcePath,
           targetDocumentId: importTargetDocumentId,
+          expectedHash: importPreview.fileHash,
+          replaceHash: targetDocument?.fileHash,
           ...metadataInput(metadata)
         })
       },
-      relinkingMissingPdf ? 'PDF 已重新链接，原有研究数据保持不变。' : 'PDF 已导入本地文献库。'
+      targetDocument ? 'PDF 已连接。' : importPreview.removed ? '已恢复到阅读列表。' :
+        importPreview.existingDocumentId ? '已复用原有书目并连接本地 PDF。' : 'PDF 已导入本地文献库。'
     )
+    setImportingPdfs(false)
     const result = resultHolder.value
     if (succeeded && result) {
       setSelectedDocumentId(result.documentId)
       setShowImportDialog(false)
       setImportSourcePaths([])
       if (result.hashChanged) {
-        notify('重新链接的 PDF 与原文件哈希不同；卡片和标注定位已保留，请抽查原文位置。', 'warning')
+        notify('已切换 PDF 版本。其他版本的摘录和批注仍可查看，原位置需切回对应版本后定位。', 'warning')
       }
     }
   }
@@ -681,6 +707,8 @@ export function ReadingView({
           kind: pendingNote.kind,
           content,
           selectedText: selection?.text ?? '',
+          contextBefore: selection?.contextBefore,
+          contextAfter: selection?.contextAfter,
           pageNumber: selection?.pageNumber ?? null,
           locatorJson: selection ? JSON.stringify(selection.locator) : ''
         }),
@@ -1021,12 +1049,12 @@ export function ReadingView({
         {selectedDocument?.fileAvailable ? (
           <Suspense fallback={<div className="pdf-placeholder" role="status"><LoaderCircle className="spin" size={22} /><p>正在加载阅读器…</p></div>}>
           <PdfViewer
-            key={selectedDocument.id}
+            key={selectedDocument.id + ':' + selectedDocument.fileHash}
             isActive={isActive}
             document={selectedDocument}
-            annotations={documentAnnotations}
-            cards={documentCards}
-            focusToken={focusRequest?.documentId === selectedDocument.id ? focusRequest.token : 0}
+            annotations={versionAnnotations}
+            cards={versionCards}
+            focusToken={!focusMismatch && focusRequest?.documentId === selectedDocument.id ? focusRequest.token : 0}
             focusPage={focusRequest?.documentId === selectedDocument.id ? focusRequest.page : null}
             focusLocator={focusRequest?.documentId === selectedDocument.id ? focusRequest.locator : null}
             onCreateCard={(selection) => void createCard(selection)}
@@ -1134,6 +1162,11 @@ export function ReadingView({
                         <FolderOpen size={14} /> 打开所在位置
                       </button>
                     ) : null}
+                    {selectedDocument.fileAvailable && (
+                      <button className="button secondary small" type="button" onClick={() => beginImport(selectedDocument)}>
+                        <Link2 size={14} /> 重新链接 PDF
+                      </button>
+                    )}
                     {selectedDocument.isRemoved ? (
                       <>
                         <button className="button secondary small" type="button" onClick={() => void restoreDocument(selectedDocument)}>
@@ -1149,6 +1182,7 @@ export function ReadingView({
                       </button>
                     )}
                   </div>
+                  {hasOtherVersions && <p className="field-hint">本篇含其他版本的记录。切回对应 PDF 后可恢复原文定位。</p>}
                   <dl className="inspector-list">
                     <div>
                       <dt>文件状态</dt>
@@ -1221,7 +1255,7 @@ export function ReadingView({
                             title={note.pageNumber === null ? '这条笔记未关联具体原文' : '回到关联原文'}
                             onClick={() => {
                               if (note.pageNumber !== null) {
-                                focusDocumentLocation(note.documentId, note.pageNumber, note.locatorJson)
+                                focusDocumentLocation(note.documentId, note.pageNumber, note.locatorJson, note.sourceHash)
                               }
                             }}
                           >
@@ -1235,7 +1269,7 @@ export function ReadingView({
                             </span>
                           </button>
                           <div className="reading-note-item-actions">
-                            {selectionFromReadingNote(note) ? (
+                            {samePdfVersion(selectedDocument.fileHash, note.sourceHash) && selectionFromReadingNote(note) ? (
                               <button
                                 className="reading-note-convert"
                                 type="button"
@@ -1287,7 +1321,7 @@ export function ReadingView({
                           card={card}
                           currentPage
                           key={card.id}
-                          onLocate={() => focusDocumentLocation(card.documentId, card.pdfPage, card.locatorJson)}
+                          onLocate={() => focusDocumentLocation(card.documentId, card.pdfPage, card.locatorJson, card.sourceHash)}
                           onEdit={() => setEditingCard(card)}
                         />
                       ))}
@@ -1298,7 +1332,7 @@ export function ReadingView({
                         <ReadingCardItem
                           card={card}
                           key={card.id}
-                          onLocate={() => focusDocumentLocation(card.documentId, card.pdfPage, card.locatorJson)}
+                          onLocate={() => focusDocumentLocation(card.documentId, card.pdfPage, card.locatorJson, card.sourceHash)}
                           onEdit={() => setEditingCard(card)}
                         />
                       ))}
@@ -1502,6 +1536,7 @@ export function ReadingView({
       {showImportDialog ? (
         <ImportPdfDialog
           sourcePaths={importSourcePaths}
+          preview={importPreview}
           attempts={pdfImportAttempts}
           busy={importingPdfs}
           targetDocument={snapshot.documents.find((document) => document.id === importTargetDocumentId) ?? null}
@@ -1524,6 +1559,7 @@ export function ReadingView({
           hasUnsavedChanges={!metadataDraftEqual(metadata, metadataFromDocument(editingDocument))}
         >
           <form onSubmit={(event) => void saveDocumentMetadata(event)}>
+            <SharedDocumentHint document={editingDocument} />
             <BibliographicFields value={metadata} onChange={setMetadata} autoFocusTitle />
             <div className="modal-actions">
               <button className="button ghost" type="button" data-modal-close>
@@ -1546,7 +1582,7 @@ export function ReadingView({
           outlineUsages={snapshot.outlineLinks.filter((link) => link.projectCardId === editingCard.id).map((link) => ({ linkId: link.id, nodeTitle: snapshot.outlineNodes.find((node) => node.id === link.outlineNodeId)?.title ?? '未命名章节', note: link.note }))}
           onSave={async (input) => { if (await runMutation(() => api.updateCard(input), '卡片已保存。')) setEditingCard(null) }}
           onClose={() => setEditingCard(null)}
-          onOpenSource={() => { focusDocumentLocation(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson); setEditingCard(null) }}
+          onOpenSource={() => { focusDocumentLocation(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson, editingCard.sourceHash); setEditingCard(null) }}
         />
       ) : null}
 
@@ -1827,7 +1863,7 @@ function ReadingInspectorSectionToggle({
 interface ReadingAnnotationItemProps {
   annotation: PdfAnnotation
   currentPage?: boolean
-  onLocate: (documentId: string, page: number | null, locatorJson: string) => void
+  onLocate: (documentId: string, page: number | null, locatorJson: string, sourceHash?: string | null) => void
   onEdit: (annotation: PdfAnnotation) => void
   onDelete: (annotation: PdfAnnotation) => void
 }
@@ -1843,7 +1879,7 @@ function ReadingAnnotationItem({
     <article className={`reading-annotation-item ${currentPage ? 'current-page' : ''}`}>
       <button
         type="button"
-        onClick={() => onLocate(annotation.documentId, annotation.pageNumber, annotation.locatorJson)}
+        onClick={() => onLocate(annotation.documentId, annotation.pageNumber, annotation.locatorJson, annotation.sourceHash)}
       >
         <span className={`annotation-kind ${annotation.kind}`} style={{ '--annotation-color': annotation.color } as React.CSSProperties}>
           {annotation.kind === 'highlight' ? <Highlighter size={13} /> : <Underline size={13} />}
@@ -1983,18 +2019,20 @@ function ReadingResizeHandle({
 }
 
 interface ImportPdfDialogProps {
+  preview: PdfImportPreview | null
   sourcePaths: string[]
   attempts: PdfImportAttempt[]
   busy: boolean
   targetDocument: DocumentSummary | null
   metadata: MetadataDraft
-  onChoose: () => Promise<void>
+  onChoose: (path?: string) => Promise<void>
   onMetadataChange: (value: MetadataDraft) => void
   onSubmit: (event: React.FormEvent) => Promise<void>
   onClose: () => void
 }
 
 function ImportPdfDialog({
+  preview,
   sourcePaths,
   attempts,
   busy,
@@ -2005,6 +2043,10 @@ function ImportPdfDialog({
   onSubmit,
   onClose
 }: ImportPdfDialogProps): React.JSX.Element {
+  const [confirmed, setConfirmed] = useState(false)
+  const different = !!preview && !samePdfVersion(targetDocument?.fileHash, preview.fileHash)
+  const reuse = !targetDocument && !!preview?.existingDocumentId
+  useEffect(() => setConfirmed(false), [preview])
   return (
     <Modal
       title={targetDocument ? '为文献连接 PDF' : '导入 PDF 文献'}
@@ -2018,7 +2060,10 @@ function ImportPdfDialog({
         )
       }
     >
-      <form onSubmit={(event) => void onSubmit(event)}>
+      <form inert={busy} onSubmit={(event) => {
+        if (busy || (different && !confirmed)) { event.preventDefault(); return }
+        void onSubmit(event)
+      }}>
         <div className="pdf-file-picker">
           <div>
             <span className="eyebrow">PDF 文件</span>
@@ -2041,7 +2086,27 @@ function ImportPdfDialog({
             <FilePlus2 size={15} /> {targetDocument ? '选择文件' : '选择一个或多个文件'}
           </button>
         </div>
-        {sourcePaths.length <= 1 ? (
+        {targetDocument && <SharedDocumentHint document={targetDocument} />}
+        {targetDocument?.previousPdfPath && (
+          <button className="button ghost compact" title={targetDocument.previousPdfPath} type="button"
+            onClick={() => void onChoose(targetDocument.previousPdfPath ?? undefined)}>选择上一版本的本地副本</button>
+        )}
+        {different && targetDocument && preview && (
+          <div className="database-import-warning">
+            <strong>所选文件的内容与原 PDF 不同</strong>
+            <p>原文件 {targetDocument.fileHash?.slice(0, 12)}…　所选文件 {preview.fileHash.slice(0, 12)}…</p>
+            <p>切换后会保留旧版记录，暂停显示旧版的划线和高亮。重新链接原文件可恢复定位。</p>
+            <label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> 我已核对文献，确认切换文件版本</label>
+          </div>
+        )}
+        {reuse && preview ? (
+          <div className="database-preview-explanation">
+            <p>{preview.removed ? '这份 PDF 已从项目移除，可以恢复到阅读列表。' : '文献库已有相同 PDF，将复用以下书目。'}
+              <br /><strong>{preview.existingTitle}</strong><br />
+              {[preview.existingAuthors, preview.existingYear, preview.existingJournal, preview.existingDoi].filter(Boolean).join(' · ')}
+            </p>
+          </div>
+        ) : sourcePaths.length <= 1 ? (
           <BibliographicFields
             value={metadata}
             onChange={onMetadataChange}
@@ -2070,19 +2135,26 @@ function ImportPdfDialog({
             {attempts.length > 0 ? '关闭' : '取消'}
           </button>
           {attempts.length === 0 ? (
-            <button className="button primary" type="submit" disabled={sourcePaths.length === 0 || busy}>
+            <button className="button primary" type="submit" disabled={sourcePaths.length === 0 || busy || (different && !confirmed)}>
               {busy ? <LoaderCircle className="spin" size={15} /> : <FilePlus2 size={15} />}
               {busy
                 ? `正在导入 ${sourcePaths.length} 份…`
                 : sourcePaths.length > 1
                   ? `导入 ${sourcePaths.length} 份 PDF`
-                  : '导入并打开'}
+                  : different ? '确认切换版本' : targetDocument ? '连接并打开' : preview?.removed ? '恢复到阅读列表' : reuse ? '关联并打开' : '导入并打开'}
             </button>
           ) : null}
         </div>
       </form>
     </Modal>
   )
+}
+
+function SharedDocumentHint({ document }: { document: DocumentSummary }): React.JSX.Element | null {
+  const projects = document.sharedProjects ?? []
+  return projects.length > 1 ? (
+    <p className="field-hint">此文献由 {projects.length} 个项目共享。修改书目、PDF 和印刷页设置会同步到 {projects.join('、')}。</p>
+  ) : null
 }
 
 interface BibliographicFieldsProps {
@@ -2372,6 +2444,7 @@ function PrintPageMappingEditor({
           : '未设置，仅在需要脚注页码时启用'}</small>
       </summary>
       <form onSubmit={(event) => void submit(event)}>
+        <SharedDocumentHint document={document} />
         <div className="print-page-anchor-fields">
           <label>
             <span>PDF 第</span>

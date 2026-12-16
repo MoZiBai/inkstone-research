@@ -41,7 +41,7 @@ interface SynthesisViewProps {
   focusCardId: string | null
   initialMode: 'active' | 'excluded'
   onFocusHandled: () => void
-  onOpenSource: (documentId: string, page: number | null, locatorJson: string) => void
+  onOpenSource: (documentId: string, page: number | null, locatorJson: string, sourceHash?: string | null) => void
 }
 
 const synthesisCardTransferType = 'application/x-inkstone-synthesis-card'
@@ -578,7 +578,8 @@ export function SynthesisView({
               onSelect: () => onOpenSource(
                 cardContextMenu.card.documentId,
                 cardContextMenu.card.pdfPage,
-                cardContextMenu.card.locatorJson
+                cardContextMenu.card.locatorJson,
+                cardContextMenu.card.sourceHash
               )
             },
             {
@@ -627,7 +628,7 @@ export function SynthesisView({
             }))}
           onSave={saveCard}
           onClose={() => setEditingCard(null)}
-          onOpenSource={() => { setEditingCard(null); onOpenSource(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson) }}
+          onOpenSource={() => { setEditingCard(null); onOpenSource(editingCard.documentId, editingCard.pdfPage, editingCard.locatorJson, editingCard.sourceHash) }}
         />
       ) : null}
       {editingCategory ? (

@@ -18,6 +18,7 @@ import type {
   DatabaseImportPreview,
   ImportPdfInput,
   ImportPdfResult,
+  PdfImportPreview,
   InkstoneApi,
   MoveOutlineNodeInput,
   MoveDocumentToGroupInput,
@@ -73,6 +74,8 @@ export const api: InkstoneApi = {
     invoke<void>('delete_document_group', { groupId }),
   moveDocumentToGroup: (input: MoveDocumentToGroupInput) =>
     invoke<void>('move_document_to_group', { input }),
+  inspectPdfImport: (sourcePath: string, projectId: string) =>
+    invoke<PdfImportPreview>('inspect_pdf_import', { sourcePath, projectId }),
   importPdf: (input: ImportPdfInput) =>
     invoke<ImportPdfResult>('import_pdf', { input }),
   exportDatabase: (destinationPath: string) =>

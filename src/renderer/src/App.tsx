@@ -283,10 +283,10 @@ export default function App(): React.JSX.Element {
     setActiveView('synthesis')
   }, [setActiveView])
 
-  const openSource = useCallback((documentId: string, page: number | null, locatorJson: string): void => {
+  const openSource = useCallback((documentId: string, page: number | null, locatorJson: string, sourceHash?: string | null): void => {
     const token = Date.now() + Math.floor(Math.random() * 1000)
     const locator = page ? parsePdfLocator(locatorJson, page) : null
-    setReadingRequest({ token, documentId, page, locator })
+    setReadingRequest({ token, documentId, page, locator, sourceHash })
     setActiveView('reading')
   }, [setActiveView])
   const clearReadingRequest = useCallback(() => setReadingRequest(null), [])
@@ -805,7 +805,7 @@ export default function App(): React.JSX.Element {
                         <header>阅读思考 <span>{projectSearchResults.noteTotal}</span></header>
                         {projectSearchResults.notes.map((note) => (
                           <button type="button" key={note.id} onClick={() => {
-                            setReadingRequest({ token: Date.now(), documentId: note.documentId, page: note.pageNumber, locator: parsePdfLocator(note.locatorJson), noteId: note.id })
+                            setReadingRequest({ token: Date.now(), documentId: note.documentId, page: note.pageNumber, locator: parsePdfLocator(note.locatorJson), noteId: note.id, sourceHash: note.sourceHash })
                             setActiveView('reading')
                             setProjectSearchFocused(false)
                           }}>
@@ -820,7 +820,7 @@ export default function App(): React.JSX.Element {
                         <header>PDF 批注 <span>{projectSearchResults.annotationTotal}</span></header>
                         {projectSearchResults.annotations.map((annotation) => (
                           <button type="button" key={annotation.id} onClick={() => {
-                            setReadingRequest({ token: Date.now(), documentId: annotation.documentId, page: annotation.pageNumber, locator: parsePdfLocator(annotation.locatorJson), annotationId: annotation.id })
+                            setReadingRequest({ token: Date.now(), documentId: annotation.documentId, page: annotation.pageNumber, locator: parsePdfLocator(annotation.locatorJson), annotationId: annotation.id, sourceHash: annotation.sourceHash })
                             setActiveView('reading')
                             setProjectSearchFocused(false)
                           }}>
@@ -989,7 +989,7 @@ export default function App(): React.JSX.Element {
           availableTags={[...new Set(snapshot.cards.flatMap((card) => card.tags))]}
           onClose={() => setSearchCardId(null)}
           onSave={async (input) => { if (await runMutation(() => api.updateCard(input), '卡片已更新。')) setSearchCardId(null) }}
-          onOpenSource={() => { setSearchCardId(null); openSource(searchCard.documentId, searchCard.pdfPage, searchCard.locatorJson) }}
+          onOpenSource={() => { setSearchCardId(null); openSource(searchCard.documentId, searchCard.pdfPage, searchCard.locatorJson, searchCard.sourceHash) }}
         />
       ) : null}
 

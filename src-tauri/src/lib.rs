@@ -104,6 +104,7 @@ pub fn run() {
             commands::delete_document_group,
             commands::move_document_to_group,
             commands::import_pdf,
+            commands::inspect_pdf_import,
             commands::export_database,
             commands::export_project_database,
             commands::import_database,

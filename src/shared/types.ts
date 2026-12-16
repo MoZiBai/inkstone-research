@@ -17,6 +17,8 @@ export interface ProjectSummary {
 }
 
 export interface DocumentSummary {
+  sharedProjects?: string[]
+  previousPdfPath?: string | null
   id: string
   title: string
   authors: string
@@ -103,6 +105,7 @@ export interface ProjectCardView {
 }
 
 export interface PdfAnnotation {
+  sourceHash?: string | null
   id: string
   projectId: string
   documentId: string
@@ -117,6 +120,9 @@ export interface PdfAnnotation {
 }
 
 export interface ReadingNote {
+  sourceHash?: string | null
+  contextBefore?: string
+  contextAfter?: string
   id: string
   projectId: string
   documentId: string
@@ -209,6 +215,8 @@ export interface CreateDocumentInput extends BibliographicMetadataInput {
 }
 
 export interface ImportPdfInput extends BibliographicMetadataInput {
+  expectedHash?: string
+  replaceHash?: string | null
   projectId: string
   sourcePath: string
   targetDocumentId?: string | null
@@ -248,7 +256,19 @@ export interface MoveDocumentToGroupInput {
   groupId?: string | null
 }
 
+export interface PdfImportPreview {
+  fileHash: string
+  existingDocumentId: string | null
+  existingTitle: string
+  existingAuthors: string
+  existingYear: number | null
+  existingJournal: string
+  existingDoi: string
+  removed: boolean
+}
+
 export interface ImportPdfResult {
+  restoredDocument: boolean
   documentId: string
   reusedManagedFile: boolean
   reusedDocument: boolean
@@ -379,6 +399,8 @@ export interface UpdatePdfAnnotationInput {
 }
 
 export interface CreateReadingNoteInput {
+  contextBefore?: string
+  contextAfter?: string
   projectId: string
   documentId: string
   kind: ReadingNoteKind
@@ -475,6 +497,7 @@ export interface InkstoneApi {
   updateDocumentGroup: (input: UpdateDocumentGroupInput) => Promise<void>
   deleteDocumentGroup: (groupId: string) => Promise<void>
   moveDocumentToGroup: (input: MoveDocumentToGroupInput) => Promise<void>
+  inspectPdfImport: (sourcePath: string, projectId: string) => Promise<PdfImportPreview>
   importPdf: (input: ImportPdfInput) => Promise<ImportPdfResult>
   exportDatabase: (destinationPath: string) => Promise<string>
   importDatabase: (sourcePath: string, restoreLinks?: boolean) => Promise<DatabaseImportResult>
