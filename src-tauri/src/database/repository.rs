@@ -28,6 +28,7 @@ use super::schema::seed_database;
 use super::schema::{migrate_database, SCHEMA_VERSION};
 
 mod backup;
+mod merge;
 use backup::{backup_key, backup_problem, BackupChecks};
 
 pub struct Repository {
@@ -1759,125 +1760,6 @@ impl Repository {
         Ok(result)
     }
 
-    pub fn import_database(
-        &mut self,
-        source: &Path,
-        safety_backup: &Path,
-    ) -> AppResult<(i64, i64)> {
-        self.merge_database(source, safety_backup, false)
-    }
-
-    pub fn preview_database_import(
-        &self,
-        source: &Path,
-        working_directory: &Path,
-        require_single_project: bool,
-    ) -> AppResult<(DatabaseImportPreview, Vec<Option<PathBuf>>)> {
-        validate_database_file(source)?;
-        if !working_directory.is_dir() {
-            return Err(AppError::Validation(
-                "数据库导入预览的临时目录不可用。".into(),
-            ));
-        }
-        let prepared =
-            working_directory.join(format!(".inkstone-import-preview-{}.tmp", Uuid::new_v4()));
-        let result = (|| -> AppResult<(DatabaseImportPreview, Vec<Option<PathBuf>>)> {
-            fs::copy(source, &prepared)?;
-            let mut prepared_connection = Connection::open(&prepared)?;
-            migrate_database(&mut prepared_connection)?;
-            ensure_foreign_keys_are_valid(&prepared_connection)?;
-            let source_project_count: i64 =
-                prepared_connection
-                    .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))?;
-            if source_project_count == 0 {
-                return Err(AppError::Validation("导入文件中没有研究项目。".into()));
-            }
-            if require_single_project && source_project_count != 1 {
-                return Err(AppError::Validation(format!(
-                    "项目导入文件应只包含 1 个项目，但当前文件包含 {source_project_count} 个。请改用“合并数据库备份”。"
-                )));
-            }
-            prepared_connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-            drop(prepared_connection);
-            validate_database_file(&prepared)?;
-            inspect_import_database(&self.connection, &prepared)
-        })();
-        remove_sqlite_temporary_files(&prepared);
-        result
-    }
-
-    pub fn import_project_database(
-        &mut self,
-        source: &Path,
-        safety_backup: &Path,
-    ) -> AppResult<(i64, i64)> {
-        self.merge_database(source, safety_backup, true)
-    }
-
-    fn merge_database(
-        &mut self,
-        source: &Path,
-        safety_backup: &Path,
-        require_single_project: bool,
-    ) -> AppResult<(i64, i64)> {
-        validate_database_file(source)?;
-        let database_parent = safety_backup
-            .parent()
-            .ok_or_else(|| AppError::Validation("无法确定数据库导入目录。".into()))?;
-        let prepared = database_parent.join(format!(".inkstone-merge-{}.tmp", Uuid::new_v4()));
-        let prepare_result = (|| -> AppResult<Vec<String>> {
-            fs::copy(source, &prepared)?;
-            let mut prepared_connection = Connection::open(&prepared)?;
-            migrate_database(&mut prepared_connection)?;
-            ensure_foreign_keys_are_valid(&prepared_connection)?;
-            let project_ids = {
-                let mut statement = prepared_connection
-                    .prepare("SELECT id FROM projects ORDER BY sort_order, created_at")?;
-                let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-                rows.collect::<Result<Vec<_>, _>>()?
-            };
-            prepared_connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-            validate_database_file(&prepared)?;
-            Ok(project_ids)
-        })();
-        let source_project_ids = match prepare_result {
-            Ok(project_ids) => project_ids,
-            Err(error) => {
-                remove_sqlite_temporary_files(&prepared);
-                return Err(error);
-            }
-        };
-        if source_project_ids.is_empty() {
-            remove_sqlite_temporary_files(&prepared);
-            return Err(AppError::Validation("导入文件中没有研究项目。".into()));
-        }
-        if require_single_project && source_project_ids.len() != 1 {
-            remove_sqlite_temporary_files(&prepared);
-            return Err(AppError::Validation(format!(
-                "项目导入文件应只包含 1 个项目，但当前文件包含 {} 个。请改用“合并数据库备份”。",
-                source_project_ids.len()
-            )));
-        }
-
-        let existing_project_ids = {
-            let mut statement = self.connection.prepare("SELECT id FROM projects")?;
-            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-            rows.collect::<Result<BTreeSet<_>, _>>()?
-        };
-        let created_project_count = source_project_ids
-            .iter()
-            .filter(|project_id| !existing_project_ids.contains(*project_id))
-            .count() as i64;
-
-        self.export_database(safety_backup)?;
-        self.record_backup(safety_backup, "auto", None, safety_backup.parent())?;
-        let merge_result = merge_database_copy(&mut self.connection, &prepared);
-        remove_sqlite_temporary_files(&prepared);
-        merge_result?;
-        ensure_foreign_keys_are_valid(&self.connection)?;
-        Ok((source_project_ids.len() as i64, created_project_count))
-    }
-
     pub fn create_card_from_selection(
         &mut self,
         input: CreateCardFromSelectionInput,
@@ -2019,8 +1901,8 @@ impl Repository {
             r#"
             INSERT INTO project_cards
               (id, project_id, excerpt_id, text_override, print_page_override, comment,
-               category_id, synthesis_state, origin_kind, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8, ?9, ?9)
+               category_id, synthesis_state, origin_kind, created_at, updated_at, source_note_id)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8, ?9, ?9, ?10)
             "#,
             params![
                 card_id,
@@ -2031,7 +1913,8 @@ impl Repository {
                 input.comment.trim(),
                 category_id,
                 origin_kind,
-                now
+                now,
+                input.source_reading_note_id
             ],
         )?;
         write_card_tags(
@@ -3100,7 +2983,7 @@ const IMPORT_TABLES: &[ImportTableSpec] = &[
     ImportTableSpec {
         table: "project_cards",
         identity: "d.id IS s.id OR (d.project_id IS s.project_id AND d.excerpt_id IS s.excerpt_id)",
-        columns: &["id", "project_id", "excerpt_id", "text_override", "print_page_override", "comment", "role", "category_id", "synthesis_state", "origin_kind", "created_at", "updated_at"],
+        columns: &["id", "project_id", "excerpt_id", "text_override", "print_page_override", "comment", "role", "category_id", "synthesis_state", "origin_kind", "created_at", "updated_at", "source_note_id"],
     },
     ImportTableSpec {
         table: "tags",
@@ -3138,286 +3021,6 @@ const IMPORT_TABLES: &[ImportTableSpec] = &[
         columns: &["id", "outline_node_id", "project_card_id", "note", "sort_order", "created_at"],
     },
 ];
-
-fn inspect_import_database(
-    destination: &Connection,
-    source: &Path,
-) -> AppResult<(DatabaseImportPreview, Vec<Option<PathBuf>>)> {
-    destination.execute(
-        "ATTACH DATABASE ?1 AS import_preview",
-        params![source.to_string_lossy()],
-    )?;
-    let inspection = (|| -> AppResult<(DatabaseImportPreview, Vec<Option<PathBuf>>)> {
-        let mut preview = DatabaseImportPreview::default();
-        for spec in IMPORT_TABLES {
-            let source_count: i64 = destination.query_row(
-                &format!("SELECT COUNT(*) FROM import_preview.{}", spec.table),
-                [],
-                |row| row.get(0),
-            )?;
-            let added_count: i64 = destination.query_row(
-                &format!(
-                    "SELECT COUNT(*) FROM import_preview.{0} s WHERE NOT EXISTS (SELECT 1 FROM main.{0} d WHERE {1})",
-                    spec.table, spec.identity
-                ),
-                [],
-                |row| row.get(0),
-            )?;
-            let exact_match = spec
-                .columns
-                .iter()
-                .map(|column| format!("d.{column} IS s.{column}"))
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            let conflict_count: i64 = destination.query_row(
-                &format!(
-                    "SELECT COUNT(*) FROM import_preview.{0} s WHERE EXISTS (SELECT 1 FROM main.{0} d WHERE {1}) AND NOT EXISTS (SELECT 1 FROM main.{0} d WHERE ({1}) AND {2})",
-                    spec.table, spec.identity, exact_match
-                ),
-                [],
-                |row| row.get(0),
-            )?;
-            let existing_count = source_count.saturating_sub(added_count);
-            preview.source_item_count = preview.source_item_count.saturating_add(source_count);
-            preview.added_item_count = preview.added_item_count.saturating_add(added_count);
-            preview.conflict_item_count =
-                preview.conflict_item_count.saturating_add(conflict_count);
-            preview.skipped_item_count = preview
-                .skipped_item_count
-                .saturating_add(existing_count.saturating_sub(conflict_count));
-            match spec.table {
-                "projects" => {
-                    preview.source_project_count = source_count;
-                    preview.created_project_count = added_count;
-                    preview.merged_project_count = existing_count;
-                }
-                "documents" => preview.source_document_count = source_count,
-                "project_cards" => preview.source_card_count = source_count,
-                "pdf_annotations" => preview.source_annotation_count = source_count,
-                "outline_nodes" => preview.source_outline_node_count = source_count,
-                _ => {}
-            }
-        }
-
-        let mut statement = destination.prepare(
-            r#"
-            SELECT CASE WHEN d.id IS NULL THEN s.file_path ELSE d.file_path END
-            FROM import_preview.documents s
-            LEFT JOIN main.documents d ON d.id = s.id
-            ORDER BY s.id
-            "#,
-        )?;
-        let paths = statement
-            .query_map([], |row| row.get::<_, Option<String>>(0))?
-            .map(|value| value.map(|path| path.map(PathBuf::from)))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((preview, paths))
-    })();
-    let detach = destination
-        .execute_batch("DETACH DATABASE import_preview")
-        .map_err(AppError::from);
-    inspection.and_then(|value| detach.map(|_| value))
-}
-
-fn merge_database_copy(destination: &mut Connection, source: &Path) -> AppResult<()> {
-    destination.execute(
-        "ATTACH DATABASE ?1 AS import_db",
-        params![source.to_string_lossy()],
-    )?;
-    let merge_result = (|| -> AppResult<()> {
-        let transaction = destination.transaction()?;
-        transaction.execute_batch(
-            r#"
-            INSERT OR IGNORE INTO projects
-              (id, name, description, color, sort_order, created_at, updated_at)
-            SELECT id, name, description, color, sort_order, created_at, updated_at
-            FROM import_db.projects;
-
-            INSERT OR IGNORE INTO documents
-              (id, title, authors, year, file_path, file_hash, created_at, updated_at,
-               journal, volume, issue, pages, doi, publisher, metadata_raw,
-               print_page_pdf_anchor, print_page_number_anchor)
-            SELECT id, title, authors, year, file_path, file_hash, created_at, updated_at,
-                   journal, volume, issue, pages, doi, publisher, metadata_raw,
-                   print_page_pdf_anchor, print_page_number_anchor
-            FROM import_db.documents;
-
-            INSERT OR IGNORE INTO document_groups
-              (id, project_id, parent_id, name, sort_order, created_at, updated_at)
-            SELECT id, project_id, parent_id, name, sort_order, created_at, updated_at
-            FROM import_db.document_groups;
-
-            INSERT OR IGNORE INTO project_documents
-              (project_id, document_id, sort_order, created_at, removed_at, group_id)
-            SELECT pd.project_id, pd.document_id, pd.sort_order, pd.created_at, pd.removed_at,
-                   CASE WHEN EXISTS(
-                     SELECT 1 FROM main.document_groups dg
-                     WHERE dg.id = pd.group_id AND dg.project_id = pd.project_id
-                   ) THEN pd.group_id ELSE NULL END
-            FROM import_db.project_documents pd;
-
-            INSERT OR IGNORE INTO source_excerpts
-              (id, document_id, raw_text, clean_text, pdf_page, print_page,
-               locator_json, context_before, context_after, source_hash, created_at)
-            SELECT id, document_id, raw_text, clean_text, pdf_page, print_page,
-                   locator_json, context_before, context_after, source_hash, created_at
-            FROM import_db.source_excerpts;
-
-            INSERT OR IGNORE INTO synthesis_categories
-              (id, project_id, name, color, sort_order, is_default, created_at, updated_at)
-            SELECT id, project_id, name, color, sort_order, is_default, created_at, updated_at
-            FROM import_db.synthesis_categories;
-
-            INSERT OR IGNORE INTO research_roles
-              (id, project_id, name, color, sort_order, is_default, is_archived,
-               created_at, updated_at)
-            SELECT id, project_id, name, color, sort_order, is_default, is_archived,
-                   created_at, updated_at
-            FROM import_db.research_roles;
-
-            INSERT OR IGNORE INTO project_cards
-              (id, project_id, excerpt_id, text_override, print_page_override, comment, role,
-               category_id, synthesis_state, origin_kind, created_at, updated_at)
-            SELECT pc.id, pc.project_id, pc.excerpt_id, pc.text_override,
-                   pc.print_page_override, pc.comment, pc.role,
-                   CASE
-                     WHEN pc.category_id IS NULL THEN NULL
-                     WHEN EXISTS(
-                       SELECT 1 FROM main.synthesis_categories dc
-                       WHERE dc.id = pc.category_id
-                     ) THEN pc.category_id
-                     ELSE (
-                       SELECT dc.id
-                       FROM import_db.synthesis_categories sc
-                       JOIN main.synthesis_categories dc
-                         ON dc.project_id = pc.project_id AND dc.name = sc.name
-                       WHERE sc.id = pc.category_id
-                       LIMIT 1
-                     )
-                   END,
-                   pc.synthesis_state, pc.origin_kind, pc.created_at, pc.updated_at
-            FROM import_db.project_cards pc;
-
-            INSERT OR IGNORE INTO tags (id, project_id, name, created_at)
-            SELECT id, project_id, name, created_at
-            FROM import_db.tags;
-
-            WITH resolved_card_tags AS (
-              SELECT
-                COALESCE(
-                  (SELECT dc.id FROM main.project_cards dc
-                   WHERE dc.id = pct.project_card_id),
-                  (SELECT dc.id
-                   FROM import_db.project_cards sc
-                   JOIN main.project_cards dc
-                     ON dc.project_id = sc.project_id AND dc.excerpt_id = sc.excerpt_id
-                   WHERE sc.id = pct.project_card_id
-                   LIMIT 1)
-                ) AS project_card_id,
-                COALESCE(
-                  (SELECT dt.id FROM main.tags dt WHERE dt.id = pct.tag_id),
-                  (SELECT dt.id
-                   FROM import_db.tags st
-                   JOIN main.tags dt
-                     ON dt.project_id = st.project_id AND dt.name = st.name
-                   WHERE st.id = pct.tag_id
-                   LIMIT 1)
-                ) AS tag_id
-              FROM import_db.project_card_tags pct
-            )
-            INSERT OR IGNORE INTO project_card_tags (project_card_id, tag_id)
-            SELECT project_card_id, tag_id
-            FROM resolved_card_tags
-            WHERE project_card_id IS NOT NULL AND tag_id IS NOT NULL;
-
-            WITH resolved_card_roles AS (
-              SELECT
-                COALESCE(
-                  (SELECT dc.id FROM main.project_cards dc
-                   WHERE dc.id = pcr.project_card_id),
-                  (SELECT dc.id
-                   FROM import_db.project_cards sc
-                   JOIN main.project_cards dc
-                     ON dc.project_id = sc.project_id AND dc.excerpt_id = sc.excerpt_id
-                   WHERE sc.id = pcr.project_card_id
-                   LIMIT 1)
-                ) AS project_card_id,
-                COALESCE(
-                  (SELECT dr.id FROM main.research_roles dr
-                   WHERE dr.id = pcr.research_role_id),
-                  (SELECT dr.id
-                   FROM import_db.research_roles sr
-                   JOIN main.research_roles dr
-                     ON dr.project_id = sr.project_id AND dr.name = sr.name
-                   WHERE sr.id = pcr.research_role_id
-                   LIMIT 1)
-                ) AS research_role_id,
-                pcr.created_at
-              FROM import_db.project_card_roles pcr
-            )
-            INSERT OR IGNORE INTO project_card_roles
-              (project_card_id, research_role_id, created_at)
-            SELECT project_card_id, research_role_id, created_at
-            FROM resolved_card_roles
-            WHERE project_card_id IS NOT NULL AND research_role_id IS NOT NULL;
-
-            INSERT OR IGNORE INTO pdf_annotations
-              (id, project_id, document_id, kind, page_number, color,
-               selected_text, locator_json, comment, created_at, updated_at)
-            SELECT id, project_id, document_id, kind, page_number, color,
-                   selected_text, locator_json, comment, created_at, updated_at
-            FROM import_db.pdf_annotations;
-
-            INSERT OR IGNORE INTO reading_notes
-              (id, project_id, document_id, kind, content, selected_text,
-               page_number, locator_json, created_at, updated_at)
-            SELECT id, project_id, document_id, kind, content, selected_text,
-                   page_number, locator_json, created_at, updated_at
-            FROM import_db.reading_notes;
-
-            INSERT OR IGNORE INTO outline_nodes
-              (id, project_id, parent_id, title, notes, core_argument,
-               open_questions, sort_order, created_at, updated_at)
-            SELECT id, project_id, parent_id, title, notes, core_argument,
-                   open_questions, sort_order, created_at, updated_at
-            FROM import_db.outline_nodes;
-
-            WITH resolved_outline_links AS (
-              SELECT
-                sl.id,
-                sl.outline_node_id,
-                COALESCE(
-                  (SELECT dc.id FROM main.project_cards dc
-                   WHERE dc.id = sl.project_card_id),
-                  (SELECT dc.id
-                   FROM import_db.project_cards sc
-                   JOIN main.project_cards dc
-                     ON dc.project_id = sc.project_id AND dc.excerpt_id = sc.excerpt_id
-                   WHERE sc.id = sl.project_card_id
-                   LIMIT 1)
-                ) AS project_card_id,
-                sl.note,
-                sl.sort_order,
-                sl.created_at
-              FROM import_db.outline_card_links sl
-            )
-            INSERT OR IGNORE INTO outline_card_links
-              (id, outline_node_id, project_card_id, note, sort_order, created_at)
-            SELECT id, outline_node_id, project_card_id, note, sort_order, created_at
-            FROM resolved_outline_links
-            WHERE project_card_id IS NOT NULL;
-
-            "#,
-        )?;
-        transaction.commit()?;
-        Ok(())
-    })();
-    let detach_result = destination
-        .execute_batch("DETACH DATABASE import_db")
-        .map_err(AppError::from);
-    merge_result?;
-    detach_result
-}
 
 fn validate_database_file(path: &Path) -> AppResult<Connection> {
     if !path.is_file() {

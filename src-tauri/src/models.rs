@@ -350,6 +350,9 @@ pub struct DatabaseImportResult {
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseImportPreview {
+    pub optional_outline_links: i64,
+    pub preserved_card_relations: i64,
+    pub converted_note_count: i64,
     pub source_project_count: i64,
     pub source_document_count: i64,
     pub source_card_count: i64,

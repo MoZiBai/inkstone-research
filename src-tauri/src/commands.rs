@@ -609,6 +609,7 @@ pub async fn preview_database_import(
 #[tauri::command]
 pub async fn import_database(
     source_path: String,
+    restore_links: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<DatabaseImportResult> {
     let source = PathBuf::from(source_path);
@@ -639,8 +640,12 @@ pub async fn import_database(
         let mut guard = repository.lock().map_err(|_| {
             crate::error::AppError::Validation("本地数据库状态不可用，请重新启动应用。".into())
         })?;
-        let (mut preview, paths) =
-            guard.preview_database_import(&source, &backup_directory, false)?;
+        let (mut preview, paths) = guard.apply_database_import(
+            &source,
+            &safety_backup,
+            false,
+            restore_links.unwrap_or(false),
+        )?;
         preview.missing_pdf_count = paths
             .iter()
             .filter(|path| {
@@ -648,7 +653,6 @@ pub async fn import_database(
                     .is_none_or(|path| !managed_pdf_is_available(path, &pdf_library_directory))
             })
             .count() as i64;
-        guard.import_database(&source, &safety_backup)?;
         let cleanup =
             guard.cleanup_automatic_backups(&backup_directory, retention_days, retention_count)?;
         Ok::<(DatabaseImportPreview, BackupCleanupResult), crate::error::AppError>((
@@ -682,6 +686,7 @@ pub async fn import_database(
 #[tauri::command]
 pub async fn import_project_database(
     source_path: String,
+    restore_links: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<DatabaseImportResult> {
     let source = PathBuf::from(source_path);
@@ -712,8 +717,12 @@ pub async fn import_project_database(
         let mut guard = repository.lock().map_err(|_| {
             crate::error::AppError::Validation("本地数据库状态不可用，请重新启动应用。".into())
         })?;
-        let (mut preview, paths) =
-            guard.preview_database_import(&source, &backup_directory, true)?;
+        let (mut preview, paths) = guard.apply_database_import(
+            &source,
+            &safety_backup,
+            true,
+            restore_links.unwrap_or(false),
+        )?;
         preview.missing_pdf_count = paths
             .iter()
             .filter(|path| {
@@ -721,7 +730,6 @@ pub async fn import_project_database(
                     .is_none_or(|path| !managed_pdf_is_available(path, &pdf_library_directory))
             })
             .count() as i64;
-        guard.import_project_database(&source, &safety_backup)?;
         let cleanup =
             guard.cleanup_automatic_backups(&backup_directory, retention_days, retention_count)?;
         Ok::<(DatabaseImportPreview, BackupCleanupResult), crate::error::AppError>((

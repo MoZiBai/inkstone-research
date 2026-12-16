@@ -381,7 +381,7 @@ export default function App(): React.JSX.Element {
     finally { setDatabaseBusy(false) }
   }
 
-  const importDatabase = async (): Promise<void> => {
+  const importDatabase = async (restoreLinks: boolean): Promise<void> => {
     if (!pendingDatabaseImport) return
     const pendingImport = pendingDatabaseImport
     const resultHolder: { value: DatabaseImportResult | null } = { value: null }
@@ -390,8 +390,8 @@ export default function App(): React.JSX.Element {
       async () => {
         resultHolder.value =
           pendingImport.mode === 'project'
-            ? await api.importProjectDatabase(pendingImport.path)
-            : await api.importDatabase(pendingImport.path)
+            ? await api.importProjectDatabase(pendingImport.path, restoreLinks)
+            : await api.importDatabase(pendingImport.path, restoreLinks)
       },
       pendingImport.mode === 'project'
         ? '项目已加入当前资料库，原有项目保持不变。'
@@ -1109,7 +1109,7 @@ export default function App(): React.JSX.Element {
         <DatabaseImportPreviewDialog
           pending={pendingDatabaseImport}
           busy={databaseBusy}
-          onConfirm={() => void importDatabase()}
+          onConfirm={(restoreLinks) => void importDatabase(restoreLinks)}
           onClose={() => setPendingDatabaseImport(null)}
         />
       ) : null}
@@ -1215,10 +1215,12 @@ function DatabaseImportPreviewDialog({
 }: {
   pending: { path: string; mode: 'database' | 'project'; preview: DatabaseImportPreview }
   busy: boolean
-  onConfirm: () => void
+  onConfirm: (restoreLinks: boolean) => void
   onClose: () => void
 }): React.JSX.Element {
   const { preview } = pending
+  const [restoreLinks, setRestoreLinks] = useState(false)
+  const additional = restoreLinks ? preview.optionalOutlineLinks : 0
   const projectOnly = pending.mode === 'project'
   return (
     <Modal
@@ -1243,10 +1245,10 @@ function DatabaseImportPreviewDialog({
         <section>
           <h3>预计合并结果</h3>
           <dl>
-            <div className="positive"><dt>新增记录</dt><dd>{preview.addedItemCount}</dd></div>
+            <div className="positive"><dt>新增记录</dt><dd>{preview.addedItemCount + additional}</dd></div>
             <div><dt>合并到已有项目</dt><dd>{preview.mergedProjectCount}</dd></div>
             <div><dt>跳过相同记录</dt><dd>{preview.skippedItemCount}</dd></div>
-            <div className={preview.conflictItemCount > 0 ? 'warning' : ''}><dt>内容冲突</dt><dd>{preview.conflictItemCount}</dd></div>
+            <div className={preview.conflictItemCount > additional ? 'warning' : ''}><dt>保留当前版本</dt><dd>{preview.conflictItemCount - additional}</dd></div>
             <div className={preview.missingPdfCount > 0 ? 'warning' : ''}><dt>缺失 PDF</dt><dd>{preview.missingPdfCount}</dd></div>
           </dl>
         </section>
@@ -1254,15 +1256,23 @@ function DatabaseImportPreviewDialog({
       <div className="database-preview-explanation">
         <ShieldCheck size={17} />
         <p>
-          缺少的记录会补入，相同记录不会重复添加；同一条记录内容不同时，保留当前版本。因此，导入不会撤回已经修改的笔记。导入前会自动备份，现有项目不会被清空。
+          导入前会自动备份。缺少的记录会补入，已有卡片保留当前笔记、标签和用途。
+          {preview.preservedCardRelations > 0 && <>跳过 {preview.preservedCardRelations} 条旧标签或用途关联。</>}
+          {preview.convertedNoteCount > 0 && <>跳过 {preview.convertedNoteCount} 条已转为卡片的笔记。</>}
         </p>
       </div>
+      {preview.optionalOutlineLinks > 0 && (
+        <label className="field-hint">
+          <input type="checkbox" disabled={busy} checked={restoreLinks} onChange={(event) => setRestoreLinks(event.target.checked)} />
+          补回已有章节与已有卡片之间的 {preview.optionalOutlineLinks} 条关联，包含原章节说明。部分关联可能曾被主动移除。
+        </label>
+      )}
       {preview.missingPdfCount > 0 ? (
         <p className="database-import-warning">数据库不包含 PDF 原件；导入后可在阅读台为缺失文献重新链接 PDF。</p>
       ) : null}
       <div className="modal-actions">
         <button className="button ghost" type="button" disabled={busy} onClick={onClose}>取消</button>
-        <button className="button primary" type="button" disabled={busy} onClick={onConfirm}>
+        <button className="button primary" type="button" disabled={busy} onClick={() => onConfirm(restoreLinks)}>
           {busy ? '正在导入…' : projectOnly ? '导入项目' : '导入备份'}
         </button>
       </div>

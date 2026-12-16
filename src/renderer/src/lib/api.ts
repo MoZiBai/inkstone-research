@@ -77,10 +77,10 @@ export const api: InkstoneApi = {
     invoke<ImportPdfResult>('import_pdf', { input }),
   exportDatabase: (destinationPath: string) =>
     invoke<string>('export_database', { destinationPath }),
-  importDatabase: (sourcePath: string) =>
-    invoke<DatabaseImportResult>('import_database', { sourcePath }),
-  importProjectDatabase: (sourcePath: string) =>
-    invoke<DatabaseImportResult>('import_project_database', { sourcePath }),
+  importDatabase: (sourcePath: string, restoreLinks = false) =>
+    invoke<DatabaseImportResult>('import_database', { sourcePath, restoreLinks }),
+  importProjectDatabase: (sourcePath: string, restoreLinks = false) =>
+    invoke<DatabaseImportResult>('import_project_database', { sourcePath, restoreLinks }),
   previewDatabaseImport: (sourcePath: string, projectOnly: boolean) =>
     invoke<DatabaseImportPreview>('preview_database_import', { sourcePath, projectOnly }),
   getBackupRuntime: () => invoke<BackupRuntimeStatus>('get_backup_runtime'),

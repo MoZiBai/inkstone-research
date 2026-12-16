@@ -3,7 +3,7 @@ use std::time::Duration;
 use crate::error::{AppError, AppResult};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 pub fn migrate_database(connection: &mut Connection) -> AppResult<()> {
     let current_version: i64 =
@@ -418,6 +418,20 @@ pub fn migrate_database(connection: &mut Connection) -> AppResult<()> {
             DELETE FROM app_metadata
             WHERE key = 'backup_automatic_interval_hours';
             "#,
+        )?;
+        connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    if current_version < 13 {
+        let has_origin: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_cards') WHERE name='source_note_id')",
+            [], |row| row.get(0))?;
+        if !has_origin {
+            connection
+                .execute_batch("ALTER TABLE project_cards ADD COLUMN source_note_id TEXT;")?;
+        }
+        connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_card_source_note ON project_cards(source_note_id)
+              WHERE source_note_id IS NOT NULL;",
         )?;
         connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }

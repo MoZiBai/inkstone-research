@@ -276,6 +276,9 @@ export interface DatabaseImportResult {
 }
 
 export interface DatabaseImportPreview {
+  optionalOutlineLinks: number
+  preservedCardRelations: number
+  convertedNoteCount: number
   sourceProjectCount: number
   sourceDocumentCount: number
   sourceCardCount: number
@@ -474,8 +477,8 @@ export interface InkstoneApi {
   moveDocumentToGroup: (input: MoveDocumentToGroupInput) => Promise<void>
   importPdf: (input: ImportPdfInput) => Promise<ImportPdfResult>
   exportDatabase: (destinationPath: string) => Promise<string>
-  importDatabase: (sourcePath: string) => Promise<DatabaseImportResult>
-  importProjectDatabase: (sourcePath: string) => Promise<DatabaseImportResult>
+  importDatabase: (sourcePath: string, restoreLinks?: boolean) => Promise<DatabaseImportResult>
+  importProjectDatabase: (sourcePath: string, restoreLinks?: boolean) => Promise<DatabaseImportResult>
   previewDatabaseImport: (sourcePath: string, projectOnly: boolean) => Promise<DatabaseImportPreview>
   getBackupRuntime: () => Promise<BackupRuntimeStatus>
   getBackupManager: () => Promise<BackupManagerState>
