@@ -88,12 +88,16 @@ fn merge_or_preview(
     let result = (|| {
         let transaction = db.unchecked_transaction()?;
         transaction.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
+        // Preserve the original timestamps during a merge. This flag rolls
+        // back with the transaction if preview or import fails.
+        transaction.execute("INSERT INTO temp.importing_workspace VALUES (1)", [])?;
         build_mapping(&transaction)?;
         let report = plan_merge(&transaction, apply, restore_links)?;
         if apply {
             ensure_foreign_keys_are_valid(&transaction)?;
             transaction.execute_batch(
-                "DROP TABLE temp.group_map; DROP TABLE temp.card_map;
+                "DELETE FROM temp.importing_workspace;
+                 DROP TABLE temp.group_map; DROP TABLE temp.card_map;
                  DROP TABLE temp.role_map; DROP TABLE temp.tag_map; DROP TABLE temp.category_map;
                  DROP TABLE temp.existing_nodes; DROP TABLE temp.consumed_notes;",
             )?;

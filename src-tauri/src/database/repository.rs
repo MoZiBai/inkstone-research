@@ -27,6 +27,7 @@ use crate::models::{
 use super::schema::seed_database;
 use super::schema::{migrate_database, SCHEMA_VERSION};
 
+mod activity;
 mod backup;
 mod merge;
 mod selection;
@@ -41,6 +42,7 @@ impl Repository {
     pub fn open(path: &Path) -> AppResult<Self> {
         let mut connection = Connection::open(path)?;
         migrate_database(&mut connection)?;
+        activity::track_project_activity(&connection)?;
         Ok(Self {
             connection,
             backup_checks: Default::default(),
@@ -59,6 +61,7 @@ impl Repository {
         let mut connection = Connection::open_in_memory()?;
         migrate_database(&mut connection)?;
         seed_database(&mut connection)?;
+        activity::track_project_activity(&connection)?;
         Ok(Self {
             connection,
             backup_checks: Default::default(),
@@ -114,7 +117,12 @@ impl Repository {
                        (SELECT COUNT(*) FROM project_documents pd
                         WHERE pd.project_id = p.id AND pd.removed_at IS NULL),
                        (SELECT COUNT(*) FROM project_cards pc WHERE pc.project_id = p.id),
-                       p.created_at, p.updated_at
+                       p.created_at, p.updated_at,
+                       EXISTS (SELECT 1 FROM project_documents pd WHERE pd.project_id=p.id)
+                       OR EXISTS (SELECT 1 FROM outline_nodes n WHERE n.project_id=p.id)
+                       OR EXISTS (SELECT 1 FROM document_groups g WHERE g.project_id=p.id)
+                       OR EXISTS (SELECT 1 FROM synthesis_categories c WHERE c.project_id=p.id AND NOT c.is_default)
+                       OR EXISTS (SELECT 1 FROM research_roles r WHERE r.project_id=p.id AND NOT r.is_default)
                 FROM projects p
                 ORDER BY p.sort_order, p.created_at
                 "#,
@@ -130,6 +138,7 @@ impl Repository {
                     card_count: row.get(6)?,
                     created_at: row.get(7)?,
                     updated_at: row.get(8)?,
+                    has_content: row.get::<_, bool>(9)? || row.get::<_, i64>(6)? > 0,
                 })
             })?;
             rows.collect::<Result<Vec<_>, _>>()?

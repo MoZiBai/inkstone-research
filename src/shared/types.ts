@@ -12,6 +12,7 @@ export interface ProjectSummary {
   sortOrder: number
   documentCount: number
   cardCount: number
+  hasContent?: boolean
   createdAt: string
   updatedAt: string
 }

@@ -23,6 +23,11 @@ const card: ProjectCardView = {
   isCorrected: true, displayText: '器物组合反映等级秩序', pdfPage: 2, printPage: null, printPageOverride: null, sourceHash: 'a', comment: '需要与墓葬年代对照', originKind: 'normal', researchRoles: [], categoryId: null, synthesisState: 'active', tags: ['礼制'], createdAt: '2024-01-01', updatedAt: '2024-02-02'
 }
 
+it('retains outline-only projects outside the empty filter', () => {
+  const outline = { ...projects[1]!, id: 'outline', hasContent: true }
+  expect(filterAndSortProjects([...projects, outline], '', 'empty', 'updated')).toEqual([projects[1]])
+})
+
 it('filters and sorts projects without mutating the source order', () => {
   expect(filterAndSortProjects(projects, '礼制', 'all', 'updated').map((item) => item.id)).toEqual(['p1'])
   expect(filterAndSortProjects(projects, '', 'empty', 'name').map((item) => item.id)).toEqual(['p2'])

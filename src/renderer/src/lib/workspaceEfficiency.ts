@@ -39,7 +39,7 @@ export function filterAndSortProjects(
     .filter((project) => {
       if (filter === 'documents' && project.documentCount === 0) return false
       if (filter === 'cards' && project.cardCount === 0) return false
-      if (filter === 'empty' && (project.documentCount > 0 || project.cardCount > 0)) return false
+      if (filter === 'empty' && (project.hasContent || project.documentCount > 0 || project.cardCount > 0)) return false
       return !normalizedQuery || searchable([project.name, project.description]).includes(normalizedQuery)
     })
     .sort((left, right) => compareProjects(left, right, sort))

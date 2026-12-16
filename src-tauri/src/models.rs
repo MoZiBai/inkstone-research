@@ -10,6 +10,7 @@ pub struct ProjectSummary {
     pub sort_order: i64,
     pub document_count: i64,
     pub card_count: i64,
+    pub has_content: bool,
     pub created_at: String,
     pub updated_at: String,
 }
