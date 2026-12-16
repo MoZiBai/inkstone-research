@@ -191,12 +191,19 @@ export function ReadingView({
   useEffect(() => setInspectorLimit(30), [selectedDocumentId, inspectorScope])
   useEffect(() => { if (inspectorScope === 'page') setInspectorLimit(30) }, [currentPdfPage, inspectorScope])
   const [collapsedInspectorSections, setCollapsedInspectorSections] = usePersistentSet<ReadingInspectorSection>(`inkstone:reading-sections:${snapshot.currentProjectId}`, ['document'])
-  const [panelWidths, setPanelWidths] = useState<ReadingPanelWidths>(loadReadingPanelWidths)
+  const [preferredWidths, setPanelWidths] = useState<ReadingPanelWidths>(loadReadingPanelWidths)
+  const [layoutWidth, setLayoutWidth] = useState(0)
+  const [hasOpenedReader, setHasOpenedReader] = useState(isActive)
+  useEffect(() => { if (isActive) setHasOpenedReader(true) }, [isActive])
   const [resizingPanel, setResizingPanel] = useState<ReadingPanel | null>(null)
   const [documentQuery, setDocumentQuery] = usePersistentState(`inkstone:document-query:${snapshot.currentProjectId}`, '')
   const [documentFilter, setDocumentFilter] = usePersistentState<DocumentFilter>(`inkstone:document-filter:${snapshot.currentProjectId}`, 'all')
   const [documentSort, setDocumentSort] = usePersistentState<DocumentSort>(`inkstone:document-sort:${snapshot.currentProjectId}`, 'updated')
   const [documentRailCollapsed, setDocumentRailCollapsed] = usePersistentState(`inkstone:document-rail:${snapshot.currentProjectId}`, false)
+  const hiddenPanels = useMemo(() => ({
+    documents: documentRailCollapsed, inspector: inspectorCollapsed
+  }), [documentRailCollapsed, inspectorCollapsed])
+  const panelWidths = fitReadingPanelWidths(preferredWidths, layoutWidth, hiddenPanels)
   const [documentContextMenu, setDocumentContextMenu] = useState<{
     x: number
     y: number
@@ -338,13 +345,13 @@ export function ReadingView({
   useEffect(() => {
     const timeout = window.setTimeout(() => {
       try {
-        window.localStorage.setItem(READING_PANEL_STORAGE_KEY, JSON.stringify(panelWidths))
+        window.localStorage.setItem(READING_PANEL_STORAGE_KEY, JSON.stringify(preferredWidths))
       } catch {
         // Layout persistence is optional; resizing still works when storage is unavailable.
       }
     }, 180)
     return () => window.clearTimeout(timeout)
-  }, [panelWidths])
+  }, [preferredWidths])
 
   useEffect(() => {
     const layout = readingLayoutRef.current
@@ -352,12 +359,7 @@ export function ReadingView({
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width
       if (!width) return
-      setPanelWidths((current) => {
-        const next = fitReadingPanelWidths(current, width)
-        return next.documents === current.documents && next.inspector === current.inspector
-          ? current
-          : next
-      })
+      setLayoutWidth(width)
     })
     observer.observe(layout)
     return () => observer.disconnect()
@@ -369,7 +371,7 @@ export function ReadingView({
     const move = (event: PointerEvent): void => {
       const bounds = readingLayoutRef.current?.getBoundingClientRect()
       if (!bounds) return
-      setPanelWidths((current) => resizeReadingPanel(current, resizingPanel, event.clientX, bounds))
+      setPanelWidths((current) => resizeReadingPanel(current, resizingPanel, event.clientX, bounds, hiddenPanels))
     }
     const stop = (): void => setResizingPanel(null)
     window.addEventListener('pointermove', move)
@@ -381,21 +383,15 @@ export function ReadingView({
       window.removeEventListener('pointerup', stop)
       window.removeEventListener('pointercancel', stop)
     }
-  }, [resizingPanel])
+  }, [resizingPanel, hiddenPanels])
 
   const adjustPanelWidth = (panel: ReadingPanel, delta: number): void => {
     const layoutWidth = readingLayoutRef.current?.getBoundingClientRect().width ?? window.innerWidth
-    setPanelWidths((current) => adjustReadingPanel(current, panel, delta, layoutWidth))
+    setPanelWidths((current) => adjustReadingPanel(current, panel, delta, layoutWidth, hiddenPanels))
   }
 
   const resetPanelWidth = (panel: ReadingPanel): void => {
-    const layoutWidth = readingLayoutRef.current?.getBoundingClientRect().width ?? window.innerWidth
-    setPanelWidths((current) =>
-      fitReadingPanelWidths(
-        { ...current, [panel]: DEFAULT_READING_PANEL_WIDTHS[panel] },
-        layoutWidth
-      )
-    )
+    setPanelWidths((current) => ({ ...current, [panel]: DEFAULT_READING_PANEL_WIDTHS[panel] }))
   }
 
   const toggleInspectorSection = (section: ReadingInspectorSection): void => {
@@ -913,7 +909,8 @@ export function ReadingView({
             <input
               value={documentQuery}
               onChange={(event) => setDocumentQuery(event.target.value)}
-              placeholder="搜索标题、作者、期刊或 DOI"
+              placeholder="搜索文献"
+              title="搜索标题、作者、年份、期刊或 DOI"
               aria-label="搜索项目文献"
             />
             <span>{activeDocuments.length}</span>
@@ -1038,17 +1035,17 @@ export function ReadingView({
         </div>
       </aside>
 
-      <ReadingResizeHandle
+      {documentRailCollapsed ? <div aria-hidden="true" /> : <ReadingResizeHandle
         panel="documents"
         value={panelWidths.documents}
         label="调整文献列表宽度"
         onPointerDown={() => setResizingPanel('documents')}
         onAdjust={(delta) => adjustPanelWidth('documents', delta)}
         onReset={() => resetPanelWidth('documents')}
-      />
+      />}
 
       <section className="pdf-stage">
-        {selectedDocument?.fileAvailable ? (
+        {selectedDocument?.fileAvailable ? (isActive || hasOpenedReader) && (
           <Suspense fallback={<div className="pdf-placeholder" role="status"><LoaderCircle className="spin" size={22} /><p>正在加载阅读器…</p></div>}>
           <PdfViewer
             key={selectedDocument.id + ':' + selectedDocument.fileHash}
@@ -1240,10 +1237,10 @@ export function ReadingView({
                 <div className="reading-inspector-section-body">
                   <div className="reading-note-actions">
                     <button type="button" onClick={() => setPendingNote({ kind: 'insight', selection: null })}>
-                      <Lightbulb size={14} /> 记一条灵感
+                      <Lightbulb size={14} /> <span><span className="note-prefix">记一条</span>灵感</span>
                     </button>
                     <button type="button" onClick={() => setPendingNote({ kind: 'critique', selection: null })}>
-                      <MessageCircleQuestion size={14} /> 记一条质疑
+                      <MessageCircleQuestion size={14} /> <span><span className="note-prefix">记一条</span>质疑</span>
                     </button>
                   </div>
                   {visibleNotes.length > 0 ? (
@@ -1856,7 +1853,7 @@ function ReadingInspectorSectionToggle({
         {eyebrow ? <small className="eyebrow">{eyebrow}</small> : null}
         <strong>{title}</strong>
       </span>
-      {count !== undefined ? <small className="reading-inspector-section-count">{count}</small> : null}
+      {count !== undefined ? <small className="reading-inspector-section-count" data-breakdown={typeof count === 'string' || undefined}>{count}</small> : null}
       {collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
     </button>
   )

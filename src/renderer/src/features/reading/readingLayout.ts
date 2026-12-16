@@ -4,6 +4,7 @@ export interface ReadingPanelWidths {
 }
 
 export type ReadingPanel = keyof ReadingPanelWidths
+type HiddenPanels = Partial<Record<ReadingPanel, boolean>>
 
 export const DEFAULT_READING_PANEL_WIDTHS: ReadingPanelWidths = {
   documents: 240,
@@ -38,10 +39,20 @@ export function normalizeReadingPanelWidths(value: unknown): ReadingPanelWidths 
 
 export function fitReadingPanelWidths(
   value: ReadingPanelWidths,
-  layoutWidth: number
+  layoutWidth: number,
+  hidden: HiddenPanels = {}
 ): ReadingPanelWidths {
   const normalized = normalizeReadingPanelWidths(value)
   if (!Number.isFinite(layoutWidth) || layoutWidth <= 0) return normalized
+  if (hidden.documents || hidden.inspector) {
+    if (hidden.documents && hidden.inspector) return normalized
+    const visible = hidden.documents ? 'inspector' : 'documents'
+    const remaining = layoutWidth - READING_PANEL_LIMITS.pdfMin - (hidden.documents ? 48 + 14 : 7)
+    return {
+      ...normalized,
+      [visible]: Math.max(READING_PANEL_LIMITS[visible].min, Math.min(normalized[visible], remaining))
+    }
+  }
 
   const minimumFixed =
     READING_PANEL_LIMITS.documents.min + READING_PANEL_LIMITS.inspector.min
@@ -65,7 +76,7 @@ export function fitReadingPanelWidths(
   const inspectorReduction = Math.min(inspectorCapacity, overflow - documentReduction)
   return {
     documents: Math.round(normalized.documents - documentReduction),
-    inspector: Math.round(normalized.inspector - inspectorReduction)
+    inspector: Math.min(Math.round(normalized.inspector - inspectorReduction), Math.floor(availableFixed) - Math.round(normalized.documents - documentReduction))
   }
 }
 
@@ -73,43 +84,32 @@ export function resizeReadingPanel(
   value: ReadingPanelWidths,
   panel: ReadingPanel,
   pointerX: number,
-  bounds: { left: number; right: number }
+  bounds: { left: number; right: number },
+  hidden: HiddenPanels = {}
 ): ReadingPanelWidths {
   const layoutWidth = Math.max(0, bounds.right - bounds.left)
-  const fitted = fitReadingPanelWidths(value, layoutWidth)
-  if (panel === 'documents') {
-    const maximum = Math.min(
-      READING_PANEL_LIMITS.documents.max,
-      layoutWidth - fitted.inspector - READING_PANEL_LIMITS.pdfMin - READING_PANEL_LIMITS.handleTotal
-    )
-    return {
-      ...fitted,
-      documents: Math.round(
-        clamp(pointerX - bounds.left, READING_PANEL_LIMITS.documents.min, Math.max(READING_PANEL_LIMITS.documents.min, maximum))
-      )
-    }
-  }
-
-  const maximum = Math.min(
-    READING_PANEL_LIMITS.inspector.max,
-    layoutWidth - fitted.documents - READING_PANEL_LIMITS.pdfMin - READING_PANEL_LIMITS.handleTotal
-  )
-  return {
-    ...fitted,
-    inspector: Math.round(
-      clamp(bounds.right - pointerX, READING_PANEL_LIMITS.inspector.min, Math.max(READING_PANEL_LIMITS.inspector.min, maximum))
-    )
-  }
+  if (hidden[panel]) return value
+  const fitted = fitReadingPanelWidths(value, layoutWidth, hidden)
+  const otherWidth = panel === 'documents'
+    ? (hidden.inspector ? 0 : fitted.inspector)
+    : (hidden.documents ? 48 : fitted.documents)
+  const handles = hidden.inspector ? 7 : READING_PANEL_LIMITS.handleTotal
+  const available = Math.floor(layoutWidth - otherWidth - READING_PANEL_LIMITS.pdfMin - handles)
+  const { min, max } = READING_PANEL_LIMITS[panel]
+  const requested = panel === 'documents' ? pointerX - bounds.left : bounds.right - pointerX
+  const width = Math.round(clamp(requested, min, Math.max(min, Math.min(max, available))))
+  return width === fitted[panel] ? value : { ...value, [panel]: width }
 }
 
 export function adjustReadingPanel(
   value: ReadingPanelWidths,
   panel: ReadingPanel,
   delta: number,
-  layoutWidth: number
+  layoutWidth: number,
+  hidden: HiddenPanels = {}
 ): ReadingPanelWidths {
-  const next = { ...value, [panel]: value[panel] + delta }
-  return fitReadingPanelWidths(normalizeReadingPanelWidths(next), layoutWidth)
+  const width = fitReadingPanelWidths(value, layoutWidth, hidden)[panel] + delta
+  return resizeReadingPanel(value, panel, panel === 'documents' ? width : layoutWidth - width, { left: 0, right: layoutWidth }, hidden)
 }
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {

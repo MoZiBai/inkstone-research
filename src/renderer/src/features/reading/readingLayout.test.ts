@@ -31,4 +31,15 @@ describe('reading panel layout', () => {
       resizeReadingPanel(DEFAULT_READING_PANEL_WIDTHS, 'inspector', 1040, bounds).inspector
     ).toBe(460)
   })
+
+  it('keeps preferences while narrowing and releases space for hidden panels', () => {
+    const preferences = { documents: 300, inspector: 310 }
+    const narrow = fitReadingPanelWidths(preferences, 800)
+    expect(narrow.documents + narrow.inspector).toBe(426)
+    expect(fitReadingPanelWidths(preferences, 1200)).toEqual({ documents: 300, inspector: 310 })
+    expect(fitReadingPanelWidths(preferences, 800, { documents: true }).inspector).toBe(310)
+    expect(fitReadingPanelWidths(preferences, 800, { inspector: true }).documents).toBe(300)
+    const resized = resizeReadingPanel(preferences, 'documents', 280, { left: 0, right: 800 }, { inspector: true })
+    expect(resized).toEqual({ documents: 280, inspector: 310 })
+  })
 })
