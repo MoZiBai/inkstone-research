@@ -35,4 +35,10 @@ describe('document group tree', () => {
       ['method', 0]
     ])
   })
+
+  it('distinguishes identical child names by their full parent paths', () => {
+    const nested = [...groups, { ...groups[1]!, id: 'other', parentId: 'method' }]
+    const options = flattenDocumentGroups(buildDocumentGroupTree(nested, []).roots)
+    expect(options.map((option) => option.path)).toEqual(['时代', '时代 / 汉代', '方法', '方法 / 汉代'])
+  })
 })

@@ -38,6 +38,8 @@ it('distinguishes available, missing and never-linked documents', () => {
 it('searches current project documents and card excerpts, notes and tags', () => {
   const snapshot = { projects, currentProjectId: 'p1', documents, documentGroups: [], cards: [card], categories: [], researchRoles: [], pdfAnnotations: [], readingNotes: [], outlineNodes: [], outlineLinks: [] } satisfies WorkspaceSnapshot
   expect(searchCurrentProject(snapshot, '王明').documents.map((item) => item.id)).toContain('d1')
+  expect(searchCurrentProject(snapshot, '2020').documents.map((item) => item.id)).toEqual(['d1'])
+  expect(searchCurrentProject(snapshot, '2020').cards.map((item) => item.id)).toEqual(['c1'])
   expect(searchCurrentProject(snapshot, '年代').cards.map((item) => item.id)).toEqual(['c1'])
   expect(searchCurrentProject(snapshot, '礼制').cards.map((item) => item.id)).toEqual(['c1'])
 })

@@ -83,7 +83,8 @@ export function searchCurrentProject(
         document.authors,
         document.journal,
         document.publisher,
-        document.doi
+        document.doi,
+        document.year?.toString() ?? ''
       ]).includes(normalizedQuery))
       .sort((left, right) => compareDocuments(left, right, 'updated'))
   const cards = snapshot.cards
@@ -92,6 +93,7 @@ export function searchCurrentProject(
         card.comment,
         card.documentTitle,
         card.documentAuthors,
+        card.documentYear?.toString() ?? '',
         ...card.tags
       ]).includes(normalizedQuery))
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))

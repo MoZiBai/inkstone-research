@@ -21,7 +21,8 @@ import { ConfirmDialog } from '../../components/Modal'
 import { api } from '../../lib/api'
 import { usePersistentSet, usePersistentState } from '../../lib/preferences'
 import { CardText } from '../../components/CardText'
-import { descendantDocumentGroupIds } from '../reading/documentGroups'
+import { buildDocumentGroupTree, descendantDocumentGroupIds, flattenDocumentGroups } from '../reading/documentGroups'
+import { createLibraryObserver, LibraryCardBlocks } from './LibraryCardWindow'
 import {
   filterProjectCards,
   groupCardsByDocument,
@@ -50,6 +51,11 @@ export function LibraryView({
 }: LibraryViewProps): React.JSX.Element {
   const [query, setQuery] = usePersistentState(`inkstone:library-query:${snapshot.currentProjectId}`, '')
   const deferredQuery = useDeferredValue(query.trim().toLocaleLowerCase())
+  const observeCards = useMemo(createLibraryObserver, [])
+  const groupOptions = useMemo(
+    () => flattenDocumentGroups(buildDocumentGroupTree(snapshot.documentGroups, []).roots),
+    [snapshot.documentGroups]
+  )
   const [stateFilter, setStateFilter] = usePersistentState<CardStateFilter>(`inkstone:library-filter:${snapshot.currentProjectId}`, 'all')
   const [collapsedDocumentIds, setCollapsedDocumentIds] = usePersistentSet<string>(`inkstone:library-collapsed:${snapshot.currentProjectId}`)
   const [sourceFilter, setSourceFilter] = usePersistentState(`inkstone:library-source:${snapshot.currentProjectId}`, '')
@@ -115,8 +121,12 @@ export function LibraryView({
   )
 
   useEffect(() => {
-    const availableIds = new Set(filteredCards.map((card) => card.id))
-    setSelectedCardIds((current) => new Set([...current].filter((id) => availableIds.has(id))))
+    setSelectedCardIds((current) => {
+      if (!current.size) return current
+      const availableIds = new Set(filteredCards.map((card) => card.id))
+      const next = new Set([...current].filter((id) => availableIds.has(id)))
+      return next.size === current.size ? current : next
+    })
   }, [filteredCards])
 
   const toggleCardSelection = (cardId: string): void => {
@@ -226,7 +236,7 @@ export function LibraryView({
           </button>
           <select className="library-document-filter" aria-label="按文献或文献分类筛选" value={sourceFilter} onChange={(event) => setSourceFilter(event.target.value)}>
             <option value="">全部来源</option>
-            <optgroup label="文献分类">{snapshot.documentGroups.map((group) => <option key={group.id} value={`group:${group.id}`}>{group.name}</option>)}</optgroup>
+            <optgroup label="文献分类">{groupOptions.map(({ group, path }) => <option key={group.id} value={`group:${group.id}`}>{path}</option>)}</optgroup>
             <optgroup label="文献">{snapshot.documents.map((document) => <option key={document.id} value={`doc:${document.id}`}>{document.title}</option>)}</optgroup>
           </select>
           <label className="search-box">
@@ -251,7 +261,7 @@ export function LibraryView({
       />
 
       <div className="library-groups">
-        {groups.map(({ document, cards }) => {
+        {groups.map(({ document, cards }, groupIndex) => {
           const collapsed = !deferredQuery && collapsedDocumentIds.has(document.id)
           const cardsExpanded = Boolean(deferredQuery) || expandedDocumentIds.has(document.id)
           const visibleCards = cards.slice(0, cardsExpanded ? (cardLimits[document.id] ?? 50) : libraryCardPreviewCount)
@@ -287,7 +297,8 @@ export function LibraryView({
 
             {!collapsed && cards.length > 0 ? (
               <div className="library-card-list">
-                {visibleCards.map((card) => {
+                <LibraryCardBlocks observe={observeCards} cards={visibleCards} firstGroup={groupIndex === 0}>
+                {(card) => {
                   const category = card.categoryId ? categoryById.get(card.categoryId) : undefined
                   const excluded = card.synthesisState === 'excluded'
                   return (
@@ -375,7 +386,8 @@ export function LibraryView({
                       </div>
                     </article>
                   )
-                })}
+                }}
+                </LibraryCardBlocks>
                 {hiddenCardCount > 0 && cardsExpanded ? <button className="library-card-overflow" type="button" onClick={() => setCardLimits((limits) => ({ ...limits, [document.id]: (limits[document.id] ?? 50) + 50 }))}>再显示 {Math.min(50, hiddenCardCount)} 张 · 剩余 {hiddenCardCount} 张</button> : null}
                 {!deferredQuery && cards.length > libraryCardPreviewCount ? (
                   <button

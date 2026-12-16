@@ -231,10 +231,6 @@ export function ReadingView({
     () => snapshot.documents.find((document) => document.id === selectedDocumentId) ?? null,
     [selectedDocumentId, snapshot.documents]
   )
-  const selectedDocumentGroup = useMemo(
-    () => snapshot.documentGroups.find((group) => group.id === selectedDocument?.groupId) ?? null,
-    [selectedDocument?.groupId, snapshot.documentGroups]
-  )
   const documentCards = useMemo(
     () => snapshot.cards.filter((card) => card.documentId === selectedDocument?.id),
     [selectedDocument?.id, snapshot.cards]
@@ -300,6 +296,7 @@ export function ReadingView({
     () => flattenDocumentGroups(buildDocumentGroupTree(snapshot.documentGroups, []).roots),
     [snapshot.documentGroups]
   )
+  const selectedGroupPath = flatDocumentGroups.find(({ group }) => group.id === selectedDocument?.groupId)?.path
 
   useEffect(() => {
     if (initialRequest && appliedRequest.current !== initialRequest.token) {
@@ -1177,7 +1174,7 @@ export function ReadingView({
                       <FilePenLine size={14} /> 编辑书目信息
                     </button>
                     <button className="button secondary small" type="button" onClick={() => setAssigningDocument(selectedDocument)}>
-                      <FolderInput size={14} /> {selectedDocumentGroup?.name ?? '未分类'}
+                      <FolderInput size={14} /> {selectedGroupPath ?? '未分类'}
                     </button>
                     {selectedDocument.fileAvailable ? (
                       <button className="button secondary small" type="button" onClick={() => void revealDocument()}>
@@ -1742,7 +1739,7 @@ function DocumentGroupBranch({
 }
 
 interface DocumentGroupDialogProps {
-  groups: Array<{ group: DocumentGroup; depth: number }>
+  groups: ReturnType<typeof flattenDocumentGroups>
   excludedGroupIds: ReadonlySet<string>
   group: DocumentGroup | null
   initialParentId: string | null
@@ -1785,8 +1782,8 @@ function DocumentGroupDialog({
           <span>上级分类</span>
           <select value={parentId} onChange={(event) => setParentId(event.target.value)}>
             <option value="">无（作为一级分类）</option>
-            {availableParents.map(({ group: candidate, depth }) => (
-              <option key={candidate.id} value={candidate.id}>{`${'　'.repeat(depth)}${candidate.name}`}</option>
+            {availableParents.map(({ group: candidate, path }) => (
+              <option key={candidate.id} value={candidate.id}>{path}</option>
             ))}
           </select>
         </label>
@@ -1804,7 +1801,7 @@ function DocumentGroupDialog({
 
 interface DocumentGroupAssignmentDialogProps {
   document: DocumentSummary
-  groups: Array<{ group: DocumentGroup; depth: number }>
+  groups: ReturnType<typeof flattenDocumentGroups>
   onSave: (groupId: string | null) => Promise<void>
   onClose: () => void
 }
@@ -1833,8 +1830,8 @@ function DocumentGroupAssignmentDialog({
           <span>放入</span>
           <select autoFocus value={groupId} onChange={(event) => setGroupId(event.target.value)}>
             <option value="">未分类</option>
-            {groups.map(({ group, depth }) => (
-              <option key={group.id} value={group.id}>{`${'　'.repeat(depth)}${group.name}`}</option>
+            {groups.map(({ group, path }) => (
+              <option key={group.id} value={group.id}>{path}</option>
             ))}
           </select>
         </label>

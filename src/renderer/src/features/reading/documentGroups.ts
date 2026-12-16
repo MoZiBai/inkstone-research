@@ -64,10 +64,14 @@ export function descendantDocumentGroupIds(groups: DocumentGroup[], groupId: str
 
 export function flattenDocumentGroups(
   roots: DocumentGroupTreeNode[],
-  depth = 0
-): Array<{ group: DocumentGroup; depth: number }> {
-  return roots.flatMap((node) => [
-    { group: node.group, depth },
-    ...flattenDocumentGroups(node.children, depth + 1)
-  ])
+  depth = 0,
+  parentPath = ''
+): Array<{ group: DocumentGroup; depth: number; path: string }> {
+  return roots.flatMap((node) => {
+    const path = parentPath ? `${parentPath} / ${node.group.name}` : node.group.name
+    return [
+      { group: node.group, depth, path },
+      ...flattenDocumentGroups(node.children, depth + 1, path)
+    ]
+  })
 }

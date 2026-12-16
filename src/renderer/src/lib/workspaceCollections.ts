@@ -21,6 +21,7 @@ export function filterProjectCards(
       card.comment,
       card.documentTitle,
       card.documentAuthors,
+      card.documentYear?.toString() ?? '',
       ...card.tags
     ]
       .join('\n')

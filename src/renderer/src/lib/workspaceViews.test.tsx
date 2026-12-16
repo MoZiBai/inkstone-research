@@ -111,6 +111,20 @@ describe('workspace view rendering boundaries', () => {
     const outline = renderToStaticMarkup(<OutlineView snapshot={snapshot} runMutation={async () => true} onOpenSource={() => undefined} />)
     expect((outline.match(/<article class="pool-card"/g) ?? [])).toHaveLength(50)
   })
+
+  it('keeps library sources and selection totals available without mounting all of the previews', () => {
+    const snapshot = fixture(2000)
+    snapshot.documents = Array.from({ length: 200 }, (_, index) => ({
+      ...snapshot.documents[0]!, id: String(index), title: `文献${index}`, cardCount: 10
+    }))
+    snapshot.cards.forEach((card, index) => { card.documentId = String(index % 200) })
+    const html = renderToStaticMarkup(<LibraryView snapshot={snapshot} runMutation={async () => true}
+      currentReadingDocumentId="155" onLocateSynthesis={() => undefined} onOpenSource={() => undefined} />)
+    expect(html.match(/class="document-group-header"/g)).toHaveLength(200)
+    expect(html.match(/<article class="library-card /g)).toHaveLength(10)
+    expect(html.indexOf('<h2>文献155</h2>')).toBeLessThan(html.indexOf('<h2>文献0</h2>'))
+    expect(html).toContain('2000')
+  })
 })
 
 it('copies all outline levels and ordered evidence, including shared and excluded linked cards', () => {

@@ -2470,6 +2470,7 @@ body.reading-panel-resizing * {
 
 .library-card-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .library-card-overflow {
@@ -2499,7 +2500,7 @@ body.reading-panel-resizing * {
   padding: 18px 17px;
   border-bottom: 1px solid var(--line);
   content-visibility: auto;
-  contain-intrinsic-size: 180px;
+  contain-intrinsic-size: auto 180px;
 }
 
 .library-card:last-child {
