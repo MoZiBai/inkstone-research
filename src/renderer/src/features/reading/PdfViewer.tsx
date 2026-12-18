@@ -110,7 +110,7 @@ export function PdfViewer({
   onFocusHandled,
   onNotify
 }: PdfViewerProps): React.JSX.Element {
-  const [resume] = useState(() => readReadingProgress(document.id))
+  const [resume] = useState(() => readReadingProgress(document.id, document.fileHash))
   const latestProgressRef = useRef(resume)
   const [positionRestored, setPositionRestored] = useState(false)
   const currentPageRef = useRef(resume.page)
@@ -416,7 +416,8 @@ export function PdfViewer({
       if (!element) return
       const bounds = root.getBoundingClientRect()
       const rect = element.getBoundingClientRect()
-      root.scrollTo({ top: Math.max(0, root.scrollTop + rect.top - bounds.top + resume.offset * rect.height - 16), left: resume.left * Math.max(0, root.scrollWidth - root.clientWidth), behavior: 'instant' })
+      const offset = resume.offset > 0 ? resume.offset * rect.height : -16
+      root.scrollTo({ top: Math.max(0, root.scrollTop + rect.top - bounds.top + offset), left: resume.left * Math.max(0, root.scrollWidth - root.clientWidth), behavior: 'instant' })
       currentPageRef.current = page
       setCurrentPage(page)
       setPositionRestored(true)
@@ -440,14 +441,14 @@ export function PdfViewer({
         left: root.scrollLeft / Math.max(1, root.scrollWidth - root.clientWidth)
       }
     }
-    const save = (): void => saveReadingProgress(document.id, latestProgressRef.current)
+    const save = (): void => saveReadingProgress(document.id, latestProgressRef.current, document.fileHash)
     let timer: number | undefined
     const onScroll = (): void => { capture(); window.clearTimeout(timer); timer = window.setTimeout(() => { capture(); save() }, 150) }
     root.addEventListener('scroll', onScroll, { passive: true })
     capture()
     save()
     return () => { window.clearTimeout(timer); capture(); save(); root.removeEventListener('scroll', onScroll) }
-  }, [document.id, isActive, positionRestored, scale])
+  }, [document.id, document.fileHash, isActive, positionRestored, scale])
 
 
   useEffect(() => {

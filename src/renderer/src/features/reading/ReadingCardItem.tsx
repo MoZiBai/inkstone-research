@@ -3,9 +3,10 @@ import { FilePenLine, FileText } from 'lucide-react'
 import type { ProjectCardView } from '@shared/types'
 import { CardText } from '../../components/CardText'
 
-export function ReadingCardItem({ card, currentPage = false, onLocate, onEdit }: {
+export function ReadingCardItem({ card, currentPage = false, otherVersion = false, onLocate, onEdit }: {
   card: ProjectCardView
   currentPage?: boolean
+  otherVersion?: boolean
   onLocate: () => void
   onEdit: () => void
 }): React.JSX.Element {
@@ -19,7 +20,8 @@ export function ReadingCardItem({ card, currentPage = false, onLocate, onEdit }:
       </span>
     </button>
     <div className="reading-card-actions">
-      <button type="button" onClick={onLocate}><FileText size={13} />查看原文</button>
+      {otherVersion ? <small title="重新链接对应版本后可定位">其他版本</small>
+        : <button type="button" onClick={onLocate}><FileText size={13} />查看原文</button>}
       <button type="button" onClick={onEdit}><FilePenLine size={13} />编辑卡片</button>
     </div>
   </article>

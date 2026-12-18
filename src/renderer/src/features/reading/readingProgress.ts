@@ -13,11 +13,22 @@ export function normalizeReadingProgress(value: Partial<ReadingProgress>): Readi
     left: Math.max(0, Math.min(1, finite(value.left, 0)))
   }
 }
-export function readReadingProgress(documentId: string): ReadingProgress {
-  return normalizeReadingProgress(readPreference('inkstone:reading-position:' + documentId, INITIAL_READING_PROGRESS))
+// The original preference has no hash. Keep it for the first file opened after
+// upgrading and store subsequent versions separately. A move of the same PDF
+// retains the original key.
+function progressKey(documentId: string, fileHash?: string | null): string {
+  const base = 'inkstone:reading-position:' + documentId
+  if (!fileHash) return base
+  const original = readPreference<{ fileHash?: string }>(base, {})
+  return original.fileHash && original.fileHash !== fileHash ? base + ':' + fileHash : base
 }
-export function saveReadingProgress(documentId: string, progress: ReadingProgress): void {
-  writePreference('inkstone:reading-position:' + documentId, normalizeReadingProgress(progress))
+
+export function readReadingProgress(documentId: string, fileHash?: string | null): ReadingProgress {
+  return normalizeReadingProgress(readPreference(progressKey(documentId, fileHash), INITIAL_READING_PROGRESS))
+}
+export function saveReadingProgress(documentId: string, progress: ReadingProgress, fileHash?: string | null): void {
+  const value = normalizeReadingProgress(progress)
+  writePreference(progressKey(documentId, fileHash), fileHash ? { ...value, fileHash } : value)
 }
 export function canvasOutputScale(width: number, height: number, deviceScale: number): number {
   return Math.min(Math.max(1, deviceScale), 2, Math.sqrt(20_000_000 / Math.max(1, width * height)), 8192 / Math.max(1, width, height))

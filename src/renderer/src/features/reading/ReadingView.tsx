@@ -48,6 +48,7 @@ import { TagInput } from '../../components/TagInput'
 import { parseTags } from '../../lib/tags'
 import { CardEditDialog } from '../../components/CardEditDialog'
 import { ReadingCardItem } from './ReadingCardItem'
+import { InspectorList } from './InspectorList'
 import {
   filterAndSortDocuments,
   titleFromPdfPath,
@@ -186,9 +187,6 @@ export function ReadingView({
   const [currentPdfPage, setCurrentPdfPage] = useState(1)
   const [inspectorScope, setInspectorScope] = usePersistentState<'page' | 'all'>(`inkstone:inspector-scope:${snapshot.currentProjectId}`, 'page')
   const [inspectorCollapsed, setInspectorCollapsed] = usePersistentState(`inkstone:inspector-hidden:${snapshot.currentProjectId}`, false)
-  const [inspectorLimit, setInspectorLimit] = useState(30)
-  useEffect(() => setInspectorLimit(30), [selectedDocumentId, inspectorScope])
-  useEffect(() => { if (inspectorScope === 'page') setInspectorLimit(30) }, [currentPdfPage, inspectorScope])
   const [collapsedInspectorSections, setCollapsedInspectorSections] = usePersistentSet<ReadingInspectorSection>(`inkstone:reading-sections:${snapshot.currentProjectId}`, ['document'])
   const [preferredWidths, setPanelWidths] = useState<ReadingPanelWidths>(loadReadingPanelWidths)
   const [layoutWidth, setLayoutWidth] = useState(0)
@@ -246,25 +244,32 @@ export function ReadingView({
     samePdfVersion(selectedDocument?.fileHash, item.sourceHash)), [documentCards, selectedDocument?.fileHash])
   const versionAnnotations = useMemo(() => documentAnnotations.filter((item) =>
     samePdfVersion(selectedDocument?.fileHash, item.sourceHash)), [documentAnnotations, selectedDocument?.fileHash])
-  const hasOtherVersions = versionCards.length !== documentCards.length ||
-    versionAnnotations.length !== documentAnnotations.length ||
-    documentNotes.some((item) => !samePdfVersion(selectedDocument?.fileHash, item.sourceHash))
+  const isCurrentVersion = useCallback((item: { sourceHash?: string | null }) =>
+    samePdfVersion(selectedDocument?.fileHash, item.sourceHash), [selectedDocument?.fileHash])
   const focusMismatch = !!focusRequest && focusRequest.documentId === selectedDocument?.id &&
     !samePdfVersion(selectedDocument.fileHash, focusRequest.sourceHash)
   const cardPagePartition = useMemo(
-    () => partitionItemsByPage(documentCards, currentPdfPage, (card) => card.pdfPage),
-    [currentPdfPage, documentCards]
+    () => partitionItemsByPage(documentCards, currentPdfPage, (card) => card.pdfPage, isCurrentVersion),
+    [currentPdfPage, documentCards, isCurrentVersion]
   )
   const annotationPagePartition = useMemo(
     () =>
       partitionItemsByPage(
         documentAnnotations,
         currentPdfPage,
-        (annotation) => annotation.pageNumber
+        (annotation) => annotation.pageNumber,
+        isCurrentVersion
       ),
-    [currentPdfPage, documentAnnotations]
+    [currentPdfPage, documentAnnotations, isCurrentVersion]
   )
-  const visibleNotes = useMemo(() => documentNotes.filter((note) => inspectorScope === 'all' || note.pageNumber === null || note.pageNumber === currentPdfPage), [documentNotes, currentPdfPage, inspectorScope])
+  const notePagePartition = useMemo(
+    () => partitionItemsByPage(documentNotes, currentPdfPage, (note) => note.pageNumber ?? currentPdfPage,
+      (note) => note.pageNumber === null || isCurrentVersion(note)),
+    [currentPdfPage, documentNotes, isCurrentVersion]
+  )
+  const otherVersions = cardPagePartition.otherVersionItems.length +
+    annotationPagePartition.otherVersionItems.length + notePagePartition.otherVersionItems.length
+  const inspectorListKey = [selectedDocumentId, selectedDocument?.fileHash, inspectorScope, currentPdfPage].join(':')
   const allActiveDocuments = useMemo(
     () => snapshot.documents.filter((document) => !document.isRemoved),
     [snapshot.documents]
@@ -349,7 +354,9 @@ export function ReadingView({
     setSelectedDocumentId(allActiveDocuments[0]?.id ?? '')
   }, [allActiveDocuments, selectedDocumentId, snapshot.currentProjectId, snapshot.documents])
 
-  useEffect(() => setCurrentPdfPage(selectedDocument ? readReadingProgress(selectedDocument.id).page : 1), [selectedDocument?.id])
+  useEffect(() => setCurrentPdfPage(selectedDocument
+    ? readReadingProgress(selectedDocument.id, selectedDocument.fileHash).page : 1),
+  [selectedDocument?.id, selectedDocument?.fileHash])
 
   useEffect(() => {
     onSelectedDocumentChange?.(selectedDocument?.id ?? null)
@@ -1200,7 +1207,6 @@ export function ReadingView({
                       </button>
                     )}
                   </div>
-                  {hasOtherVersions && <p className="field-hint">本篇含其他版本的记录。切回对应 PDF 后可恢复原文定位。</p>}
                   <dl className="inspector-list">
                     <div>
                       <dt>文件状态</dt>
@@ -1245,6 +1251,15 @@ export function ReadingView({
               ) : null}
             </section>
 
+            {otherVersions > 0 && (
+              <div className="reading-version-notice">
+                <span>其他版本有 {otherVersions} 条记录</span>
+                {inspectorScope === 'page'
+                  ? <button type="button" onClick={() => setInspectorScope('all')}>查看全部</button>
+                  : <button type="button" onClick={() => beginImport(selectedDocument)}>重新链接</button>}
+              </div>
+            )}
+
             <section className={`reading-inspector-section ${collapsedInspectorSections.has('notes') ? 'collapsed' : ''}`}>
               <ReadingInspectorSectionToggle
                 title="阅读思考"
@@ -1262,15 +1277,16 @@ export function ReadingView({
                       <MessageCircleQuestion size={14} /> <span><span className="note-prefix">记一条</span>质疑</span>
                     </button>
                   </div>
-                  {visibleNotes.length > 0 ? (
-                    <div className="reading-note-list">
-                      {visibleNotes.slice(0, inspectorLimit).map((note) => (
+                  <InspectorList key={inspectorListKey} notes items={notePagePartition}
+                    scope={inspectorScope} page={currentPdfPage} label="阅读思考"
+                    empty={documentNotes.length === 0 ? '读到一个想法或疑问，就在这里随手记下。' : '本页没有阅读思考，可切换“整篇文献”查看。'}
+                    renderItem={(note, group) => (
                         <article className={`reading-note-item ${note.kind}`} key={note.id}>
                           <button
                             className="reading-note-main"
                             type="button"
-                            disabled={note.pageNumber === null}
-                            title={note.pageNumber === null ? '这条笔记未关联具体原文' : '回到关联原文'}
+                            disabled={note.pageNumber === null || group === 'version'}
+                            title={group === 'version' ? '重新链接对应版本后可定位' : note.pageNumber === null ? '这条笔记未关联具体原文' : '回到关联原文'}
                             onClick={() => {
                               if (note.pageNumber !== null) {
                                 focusDocumentLocation(note.documentId, note.pageNumber, note.locatorJson, note.sourceHash)
@@ -1287,7 +1303,7 @@ export function ReadingView({
                             </span>
                           </button>
                           <div className="reading-note-item-actions">
-                            {samePdfVersion(selectedDocument.fileHash, note.sourceHash) && selectionFromReadingNote(note) ? (
+                            {group !== 'version' && selectionFromReadingNote(note) ? (
                               <button
                                 className="reading-note-convert"
                                 type="button"
@@ -1311,11 +1327,8 @@ export function ReadingView({
                             </button>
                           </div>
                         </article>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="reading-inspector-empty">{documentNotes.length === 0 ? '读到一个想法或疑问，就在这里随手记下。' : '本页没有阅读思考，可切换“整篇文献”查看。'}</p>
-                  )}
+                    )}
+                  />
                 </div>
               ) : null}
             </section>
@@ -1329,35 +1342,18 @@ export function ReadingView({
               />
               {!collapsedInspectorSections.has('cards') ? (
                 <div className="reading-inspector-section-body">
-                  {(inspectorScope === 'all' ? documentCards.length : cardPagePartition.currentPageItems.length) > 0 ? (
-                    <div className="reading-reference-items">
-                      {cardPagePartition.currentPageItems.length > 0 ? (
-                        <div className="reading-page-group-label current">当前第 {currentPdfPage} 页</div>
-                      ) : null}
-                      {cardPagePartition.currentPageItems.slice(0, inspectorLimit).map((card) => (
-                        <ReadingCardItem
-                          card={card}
-                          currentPage
-                          key={card.id}
-                          onLocate={() => focusCard(card)}
-                          onEdit={() => setEditingCard(card)}
-                        />
-                      ))}
-                      {inspectorScope === 'all' && cardPagePartition.otherPageItems.length > 0 ? (
-                        <div className="reading-page-group-label">其他页</div>
-                      ) : null}
-                      {(inspectorScope === 'all' ? cardPagePartition.otherPageItems.slice(0, Math.max(0, inspectorLimit - cardPagePartition.currentPageItems.length)) : []).map((card) => (
-                        <ReadingCardItem
-                          card={card}
-                          key={card.id}
-                          onLocate={() => focusCard(card)}
-                          onEdit={() => setEditingCard(card)}
-                        />
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="reading-inspector-empty">{documentCards.length === 0 ? '选中文字，点击“摘录成卡片”。保存后会自动进入卡片库和二次整理。' : '本页没有卡片，可切换“整篇文献”查看。'}</p>
-                  )}
+                  <InspectorList key={inspectorListKey} items={cardPagePartition}
+                    scope={inspectorScope} page={currentPdfPage} label="卡片"
+                    empty={documentCards.length === 0 ? '选中文字，点击“摘录成卡片”。保存后会自动进入卡片库和二次整理。' : '本页没有卡片，可切换“整篇文献”查看。'}
+                    renderItem={(card, group) => (
+                      <ReadingCardItem
+                        card={card} key={card.id} currentPage={group === 'current'}
+                        otherVersion={group === 'version'}
+                        onLocate={() => focusCard(card)}
+                        onEdit={() => setEditingCard(card)}
+                      />
+                    )}
+                  />
                 </div>
               ) : null}
             </section>
@@ -1371,43 +1367,21 @@ export function ReadingView({
               />
               {!collapsedInspectorSections.has('annotations') ? (
                 <div className="reading-inspector-section-body">
-                  {(inspectorScope === 'all' ? documentAnnotations.length : annotationPagePartition.currentPageItems.length) > 0 ? (
-                    <div className="reading-reference-items">
-                      {annotationPagePartition.currentPageItems.length > 0 ? (
-                        <div className="reading-page-group-label current">当前第 {currentPdfPage} 页</div>
-                      ) : null}
-                      {annotationPagePartition.currentPageItems.slice(0, inspectorLimit).map((annotation) => (
-                        <ReadingAnnotationItem
-                          key={annotation.id}
-                          annotation={annotation}
-                          currentPage
-                          onLocate={focusDocumentLocation}
-                          onEdit={setEditingAnnotation}
-                          onDelete={setDeletingAnnotation}
-                        />
-                      ))}
-                      {inspectorScope === 'all' && annotationPagePartition.otherPageItems.length > 0 ? (
-                        <div className="reading-page-group-label">其他页</div>
-                      ) : null}
-                      {(inspectorScope === 'all' ? annotationPagePartition.otherPageItems.slice(0, Math.max(0, inspectorLimit - annotationPagePartition.currentPageItems.length)) : []).map((annotation) => (
-                        <ReadingAnnotationItem
-                          key={annotation.id}
-                          annotation={annotation}
-                          onLocate={focusDocumentLocation}
-                          onEdit={setEditingAnnotation}
-                          onDelete={setDeletingAnnotation}
-                        />
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="reading-inspector-empty">{documentAnnotations.length === 0 ? '选中文字即可高亮或添加下划线。' : '本页没有批注，可切换“整篇文献”查看。'}</p>
-                  )}
+                  <InspectorList key={inspectorListKey} items={annotationPagePartition}
+                    scope={inspectorScope} page={currentPdfPage} label="批注"
+                    empty={documentAnnotations.length === 0 ? '选中文字即可高亮或添加下划线。' : '本页没有批注，可切换“整篇文献”查看。'}
+                    renderItem={(annotation, group) => (
+                      <ReadingAnnotationItem key={annotation.id} annotation={annotation}
+                        currentPage={group === 'current'} otherVersion={group === 'version'}
+                        onLocate={focusDocumentLocation} onEdit={setEditingAnnotation} onDelete={setDeletingAnnotation}
+                      />
+                    )}
+                  />
                 </div>
               ) : null}
             </section>
           </>
         ) : null}
-        {selectedDocument && (visibleNotes.length > inspectorLimit || (inspectorScope === 'all' ? documentCards.length : cardPagePartition.currentPageItems.length) > inspectorLimit || (inspectorScope === 'all' ? documentAnnotations.length : annotationPagePartition.currentPageItems.length) > inspectorLimit) ? <button className="button ghost compact" type="button" onClick={() => setInspectorLimit((limit) => limit + 30)}>再显示 30 条</button> : null}
       </aside>
 
       {documentContextMenu ? (
@@ -1876,6 +1850,7 @@ function ReadingInspectorSectionToggle({
 interface ReadingAnnotationItemProps {
   annotation: PdfAnnotation
   currentPage?: boolean
+  otherVersion?: boolean
   onLocate: (documentId: string, page: number | null, locatorJson: string, sourceHash?: string | null) => void
   onEdit: (annotation: PdfAnnotation) => void
   onDelete: (annotation: PdfAnnotation) => void
@@ -1884,6 +1859,7 @@ interface ReadingAnnotationItemProps {
 function ReadingAnnotationItem({
   annotation,
   currentPage = false,
+  otherVersion = false,
   onLocate,
   onEdit,
   onDelete
@@ -1892,6 +1868,8 @@ function ReadingAnnotationItem({
     <article className={`reading-annotation-item ${currentPage ? 'current-page' : ''}`}>
       <button
         type="button"
+        disabled={otherVersion}
+        title={otherVersion ? '重新链接对应版本后可定位' : undefined}
         onClick={() => onLocate(annotation.documentId, annotation.pageNumber, annotation.locatorJson, annotation.sourceHash)}
       >
         <span className={`annotation-kind ${annotation.kind}`} style={{ '--annotation-color': annotation.color } as React.CSSProperties}>
@@ -1900,7 +1878,7 @@ function ReadingAnnotationItem({
         <span>
           <strong>{annotation.selectedText || '未记录文字'}</strong>
           <small>
-            {currentPage ? '当前页 · ' : ''}第 {annotation.pageNumber} 页 · 点击定位
+            {currentPage ? '当前页 · ' : ''}第 {annotation.pageNumber} 页 · {otherVersion ? '其他版本' : '点击定位'}
           </small>
           {annotation.comment ? <em>{annotation.comment}</em> : null}
         </span>

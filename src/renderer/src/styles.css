@@ -1874,6 +1874,41 @@ body.reading-panel-resizing * {
   border-top: 1px solid var(--line);
 }
 
+.reading-version-notice,
+.inspector-show-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: calc(11px + var(--font-delta));
+}
+
+.reading-version-notice {
+  padding: 6px 8px;
+  color: var(--ink-700);
+  border-radius: 7px;
+  background: var(--paper-200);
+}
+
+.reading-version-notice button {
+  padding: 2px;
+  border: none;
+  background: none;
+  color: var(--terracotta-dark);
+  font-weight: 650;
+}
+
+.reading-version-notice button:hover {
+  text-decoration: underline;
+}
+
+.inspector-show-more span,
+.reading-card-actions > small {
+  color: var(--ink-500);
+  font-size: calc(11px + var(--font-delta));
+}
+
 .reading-inspector-section.collapsed {
   background: transparent;
 }

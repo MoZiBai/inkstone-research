@@ -84,6 +84,33 @@ describe('workspace view rendering boundaries', () => {
     const reading = renderToStaticMarkup(<ReadingView snapshot={snapshot} isActive runMutation={async () => true} notify={() => undefined} />)
     expect(reading).toContain('本页 2 / 全篇 2')
   })
+  it('keeps other versions available in the whole-document view, outside current-page results', () => {
+    const snapshot = fixture(2)
+    snapshot.documents[0]!.fileHash = 'current'
+    snapshot.cards[0]!.sourceHash = 'before'
+    snapshot.cards[0]!.comment = '旧版的摘录'
+    const render = () => renderToStaticMarkup(<ReadingView snapshot={snapshot} isActive runMutation={async () => true} notify={() => undefined} />)
+    const current = render()
+    expect(current).toContain('本页 1 / 全篇 2')
+    expect(current).toContain('其他版本有 1 条记录')
+    expect(current).not.toContain('旧版的摘录')
+    vi.stubGlobal('window', { localStorage: { getItem: (key: string) => key.includes('inspector-scope') ? '"all"' : null } })
+    const all = render()
+    expect(all).toContain('旧版的摘录')
+    expect(all).toContain('其他版本 · 1')
+    expect((all.match(/查看原文/g) ?? [])).toHaveLength(1)
+    expect((all.match(/编辑卡片/g) ?? [])).toHaveLength(2)
+  })
+  it('places a bounded more action in its section only when more items exist', () => {
+    const snapshot = fixture(35)
+    const render = () => renderToStaticMarkup(<ReadingView snapshot={snapshot} isActive runMutation={async () => true} notify={() => undefined} />)
+    const current = render()
+    expect(current).toContain('再显示 5 条卡片')
+    expect(current).not.toContain('条批注')
+    expect((current.match(/class="reading-card-item current-page"/g) ?? [])).toHaveLength(30)
+    vi.stubGlobal('window', { localStorage: { getItem: (key: string) => key.includes('reading-sections') ? '["cards","document"]' : null } })
+    expect(render()).not.toContain('再显示')
+  })
   it('renders existing tags once, and reading edits without a central blurred dialog', () => {
     const tags = renderToStaticMarkup(<TagInput value="主题甲、主题乙、" onChange={() => undefined} />)
     expect(tags).toContain('value=""')

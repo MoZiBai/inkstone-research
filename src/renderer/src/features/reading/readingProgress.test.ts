@@ -28,6 +28,20 @@ describe('reading preferences', () => {
     expect(() => writePreference('test', 'value')).not.toThrow()
     expect(readReadingProgress('book')).toEqual(INITIAL_READING_PROGRESS)
   })
+  it('adopts pre-upgrade progress once and resumes each PDF version independently', () => {
+    const data = new Map<string, string>()
+    vi.stubGlobal('window', { localStorage: { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value) } })
+    const first = { page: 28, scale: 2.5, fitWidth: false, offset: 0.34, left: 0.7 }
+    const revision = { page: 3, scale: 1.5, fitWidth: true, offset: 0.72, left: 0 }
+    saveReadingProgress('book-a', first)
+    expect(readReadingProgress('book-a', 'original')).toEqual(first)
+    saveReadingProgress('book-a', first, 'original')
+    expect(readReadingProgress('book-a', 'revision')).toEqual(INITIAL_READING_PROGRESS)
+    saveReadingProgress('book-a', revision, 'revision')
+    expect(readReadingProgress('book-a', 'original')).toEqual(first)
+    expect(readReadingProgress('book-a', 'revision')).toEqual(revision)
+    expect(readReadingProgress('book-b', 'original')).toEqual(INITIAL_READING_PROGRESS)
+  })
 })
 
 describe('PDF canvas memory budget', () => {
