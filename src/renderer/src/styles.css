@@ -4801,6 +4801,7 @@ body.reading-panel-resizing * {
 
 .pdf-page-canvas,
 .pdf-text-layer-host,
+.pdf-search-overlay,
 .pdf-user-annotation-layer {
   position: absolute;
   inset: 0;
@@ -4825,10 +4826,12 @@ body.reading-panel-resizing * {
   height: 100%;
 }
 
+.pdf-search-overlay,
 .pdf-user-annotation-layer {
   z-index: 2;
   mix-blend-mode: multiply;
   pointer-events: none;
+  user-select: none;
 }
 
 .textLayer {
@@ -5024,6 +5027,7 @@ body.reading-panel-resizing * {
   position: fixed;
   z-index: 120;
   display: flex;
+  width: max-content;
   max-width: calc(100vw - 24px);
   align-items: center;
   gap: 2px;
@@ -5642,6 +5646,10 @@ body.reading-panel-resizing * {
 }
 
 @container reader (max-width: 560px) {
+  .pdf-scroll {
+    padding-inline: 12px;
+  }
+
   .pdf-toolbar {
     gap: 5px;
     padding-right: 8px;
@@ -6700,14 +6708,15 @@ body.reading-panel-resizing * {
   background: var(--paper-200);
 }
 
-.textLayer span.pdf-search-match {
-  color: transparent;
+.pdf-search-match {
+  position: absolute;
+  display: block;
   border-radius: 2px;
   background: rgba(244, 214, 83, 0.42);
   box-shadow: 0 0 0 1px rgba(183, 142, 81, 0.2);
 }
 
-.textLayer span.pdf-search-match.current {
+.pdf-search-match.current {
   background: rgba(237, 143, 60, 0.68);
   box-shadow: 0 0 0 2px rgba(164, 95, 69, 0.55);
 }

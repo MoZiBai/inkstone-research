@@ -44,13 +44,13 @@ import {
   pdfLocatorContainsPoint,
   type PdfSelection
 } from './pdfLocator'
-import { clampPdfScale, scaleFromCtrlWheel, scaleFromStep } from './pdfZoom'
+import { clampPdfScale, MAX_PDF_SCALE, MIN_PDF_SCALE, scaleFromCtrlWheel, scaleFromStep, scaleToFit } from './pdfZoom'
 import { findPdfTextMatches, nextPdfSearchIndex, type PdfTextSearchMatch } from './pdfSearch'
+import { PdfSearchOverlay } from './PdfSearchOverlay'
 
 GlobalWorkerOptions.workerSrc = workerUrl
 
 const EMPTY_PDF_ANNOTATIONS: PdfAnnotation[] = []
-const EMPTY_PROJECT_CARDS: ProjectCardView[] = []
 const EMPTY_PDF_SEARCH_MATCHES: PdfTextSearchMatch[] = []
 
 interface PdfViewerProps {
@@ -142,7 +142,7 @@ export function PdfViewer({
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState('')
   const [selection, setSelection] = useState<PdfSelection | null>(null)
-  const [toolbarPosition, setToolbarPosition] = useState<ToolbarPosition | null>(null)
+  const selectionToolbarRef = useRef<HTMLDivElement>(null)
   const [annotationMenu, setAnnotationMenu] = useState<AnnotationMenuState | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -157,7 +157,6 @@ export function PdfViewer({
 
   const clearSelection = useCallback((): void => {
     setSelection(null)
-    setToolbarPosition(null)
     setAnnotationMenu(null)
     setSelectionColorPicker(null)
     window.getSelection()?.removeAllRanges()
@@ -186,16 +185,47 @@ export function PdfViewer({
     return () => window.removeEventListener('keydown', handleFindShortcut)
   }, [isActive])
 
+  useLayoutEffect(() => {
+    const toolbar = selectionToolbarRef.current
+    const rect = selection?.clientRect
+    if (!toolbar || !rect) return
+    const { width, height } = toolbar.getBoundingClientRect()
+    const left = rect.left + (rect.width - width) / 2
+    const above = rect.top - height - 9
+    const top = above >= 12 ? above : rect.bottom + 9
+    toolbar.style.left = Math.max(12, Math.min(left, window.innerWidth - width - 12)) + 'px'
+    toolbar.style.top = Math.max(12, Math.min(top, window.innerHeight - height - 12)) + 'px'
+  }, [selection])
+
   useEffect(() => {
-    if (!selection || !toolbarPosition) return undefined
+    if (!selection && !annotationMenu) return
+    if (!isActive) {
+      setSelection(null)
+      setAnnotationMenu(null)
+      setSelectionColorPicker(null)
+      return
+    }
     const dismissOnOutsidePointerDown = (event: PointerEvent): void => {
       const target = event.target instanceof Element ? event.target : null
-      if (target?.closest('.pdf-selection-toolbar, .selection-annotation-colors')) return
+      if (target?.closest('.pdf-selection-toolbar, .selection-annotation-colors, .pdf-annotation-menu')) return
       clearSelection()
     }
+    const onEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+        window.document.querySelector('[aria-modal="true"]')) return
+      event.preventDefault()
+      if (selectionColorPicker) setSelectionColorPicker(null)
+      else clearSelection()
+    }
     window.addEventListener('pointerdown', dismissOnOutsidePointerDown, true)
-    return () => window.removeEventListener('pointerdown', dismissOnOutsidePointerDown, true)
-  }, [clearSelection, selection, toolbarPosition])
+    window.addEventListener('keydown', onEscape)
+    window.addEventListener('resize', clearSelection)
+    return () => {
+      window.removeEventListener('pointerdown', dismissOnOutsidePointerDown, true)
+      window.removeEventListener('keydown', onEscape)
+      window.removeEventListener('resize', clearSelection)
+    }
+  }, [annotationMenu, clearSelection, isActive, selection, selectionColorPicker])
 
   useEffect(() => {
     let cancelled = false
@@ -213,7 +243,8 @@ export function PdfViewer({
     setScale(resume.scale)
     setVisiblePages(new Set([1, 2]))
     setSelection(null)
-    setToolbarPosition(null)
+    setAnnotationMenu(null)
+    setSelectionColorPicker(null)
     setLoadState('loading')
     setLoadError('')
     pageTextCacheRef.current.clear()
@@ -300,7 +331,8 @@ export function PdfViewer({
           if (cancelled) return
           const refined = new Map(
             batch
-              .filter((page): page is PageInfo => page !== null)
+              .filter((page): page is PageInfo => page !== null &&
+                (page.width !== estimatedSize.width || page.height !== estimatedSize.height))
               .map((page) => [page.pageNumber, page] as const)
           )
           if (refined.size > 0) {
@@ -330,19 +362,16 @@ export function PdfViewer({
     if (!searchOpen || !pdf) return undefined
     const request = navigation.current
     searchJump.current = null
-    const query = searchQuery.trim().toLocaleLowerCase()
+    const query = searchQuery.trim()
     const generation = searchGenerationRef.current + 1
     searchGenerationRef.current = generation
-    if (!query) {
-      setSearchMatches([])
-      setActiveSearchIndex(-1)
-      setSearchState('idle')
-      return undefined
-    }
+    setSearchMatches([])
+    setActiveSearchIndex(-1)
+    setSearchState(query ? 'searching' : 'idle')
+    if (!query) return
 
     const timeout = window.setTimeout(() => {
       const search = async (): Promise<void> => {
-        setSearchState('searching')
         const matches: PdfTextSearchMatch[] = []
         try {
           for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
@@ -351,7 +380,9 @@ export function PdfViewer({
             if (pageText === undefined) {
               const page = await pdf.getPage(pageNumber)
               try {
-                const content = await page.getTextContent()
+                // TextLayerBuilder also disables normalization. Keep both offsets identical.
+                const content = await page.getTextContent({ disableNormalization: true })
+                if (searchGenerationRef.current !== generation) return
                 pageText = content.items
                   .map((item) => ('str' in item ? item.str : ''))
                   .join('')
@@ -559,8 +590,12 @@ export function PdfViewer({
   const fitToWidth = useCallback((): void => {
     const root = stageRef.current
     if (!firstPageWidth || !root) return
-    const availableWidth = Math.max(240, root.clientWidth - 64)
-    const nextScale = clampPdfScale(availableWidth / firstPageWidth)
+    const horizontalPadding = (element: Element): number => {
+      const style = window.getComputedStyle(element)
+      return parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
+    }
+    const padding = horizontalPadding(root) + (root.firstElementChild ? horizontalPadding(root.firstElementChild) : 0)
+    const nextScale = scaleToFit(root.clientWidth, padding, firstPageWidth)
     changeScale(nextScale, undefined, true)
   }, [firstPageWidth, changeScale])
 
@@ -670,12 +705,14 @@ export function PdfViewer({
         const selectedText = browserSelection.toString()
         if (!selectedText.trim()) return
 
-        const rangeRects = selectionClientRects(range, pageRefs.current.values())
+        const textLayers = stageRef.current?.querySelectorAll<HTMLElement>('.pdf-text-layer-host')
+        if (!textLayers) return
+        const rangeRects = selectionClientRects(range, textLayers)
         if (rangeRects.length === 0) {
           onNotify('没有取得有效的文字范围，请重新选择文字。')
           return
         }
-        const touchedPages = Array.from(pageRefs.current.entries()).filter(([, candidate]) => {
+        const touchedPages = Array.from(textLayers).filter((candidate) => {
           const candidateRect = candidate.getBoundingClientRect()
           return rangeRects.some((rect) => rectanglesOverlap(rect, candidateRect))
         })
@@ -701,14 +738,6 @@ export function PdfViewer({
           clientRect
         })
         setAnnotationMenu(null)
-        const toolbarWidth = Math.min(660, window.innerWidth - 24)
-        setToolbarPosition({
-          left: Math.min(
-            window.innerWidth - toolbarWidth - 12,
-            Math.max(12, clientRect.left + clientRect.width / 2 - toolbarWidth / 2)
-          ),
-          top: Math.max(12, clientRect.top - 48)
-        })
       })
     },
     [clearSelection, onNotify]
@@ -804,12 +833,10 @@ export function PdfViewer({
   }, [searchMatches])
 
   const cardsByPage = useMemo(() => {
-    const byPage = new Map<number, ProjectCardView[]>()
+    const byPage = new Map<number, number>()
     for (const card of cards) {
       if (card.pdfPage === null) continue
-      const current = byPage.get(card.pdfPage) ?? []
-      current.push(card)
-      byPage.set(card.pdfPage, current)
+      byPage.set(card.pdfPage, (byPage.get(card.pdfPage) ?? 0) + 1)
     }
     return byPage
   }, [cards])
@@ -862,11 +889,6 @@ export function PdfViewer({
         event.stopPropagation()
         setViewerContextMenu({ x: event.clientX, y: event.clientY })
       }}
-      onPointerDownCapture={(event) => {
-        if (!annotationMenu) return
-        const target = event.target instanceof Element ? event.target : null
-        if (!target?.closest('.pdf-annotation-menu')) setAnnotationMenu(null)
-      }}
     >
       <div className="pdf-toolbar" role="toolbar" aria-label="PDF 阅读工具">
         <div className="pdf-toolbar-group">
@@ -917,6 +939,7 @@ export function PdfViewer({
             className="pdf-tool-button"
             type="button"
             onClick={() => changeScale(scaleFromStep(scaleRef.current, -1))}
+            disabled={scale <= MIN_PDF_SCALE}
             aria-label="缩小"
             title="缩小"
           >
@@ -927,6 +950,7 @@ export function PdfViewer({
             className="pdf-tool-button"
             type="button"
             onClick={() => changeScale(scaleFromStep(scaleRef.current, 1))}
+            disabled={scale >= MAX_PDF_SCALE}
             aria-label="放大"
             title="放大"
           >
@@ -967,6 +991,7 @@ export function PdfViewer({
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return
               if (event.key === 'Enter') {
                 event.preventDefault()
                 moveSearchResult(event.shiftKey ? -1 : 1)
@@ -1001,7 +1026,7 @@ export function PdfViewer({
         onWheel={cancelSearchJump}
         ref={stageRef}
         onScroll={() => {
-          if (selection) clearSelection()
+          if (selection || annotationMenu) clearSelection()
         }}
         onMouseDown={(event) => {
           if (event.target === event.currentTarget) clearSelection()
@@ -1016,9 +1041,9 @@ export function PdfViewer({
               textLanguage={textLanguage}
               scale={scale}
               visible={visiblePages.has(pageInfo.pageNumber)}
-              annotations={pageAnnotations.get(pageInfo.pageNumber) ?? EMPTY_PDF_ANNOTATIONS}
-              cards={cardsByPage.get(pageInfo.pageNumber) ?? EMPTY_PROJECT_CARDS}
-              searchMatches={pageSearchMatches.get(pageInfo.pageNumber) ?? EMPTY_PDF_SEARCH_MATCHES}
+              annotations={visiblePages.has(pageInfo.pageNumber) ? pageAnnotations.get(pageInfo.pageNumber) ?? EMPTY_PDF_ANNOTATIONS : EMPTY_PDF_ANNOTATIONS}
+              cardCount={cardsByPage.get(pageInfo.pageNumber) ?? 0}
+              searchMatches={isActive && visiblePages.has(pageInfo.pageNumber) ? pageSearchMatches.get(pageInfo.pageNumber) ?? EMPTY_PDF_SEARCH_MATCHES : EMPTY_PDF_SEARCH_MATCHES}
               activeSearchMatchId={activeSearchMatch?.pageNumber === pageInfo.pageNumber ? activeSearchMatch.id : null}
               onSearchMatchReady={finishSearchJump}
               onSelection={handleSelection}
@@ -1029,10 +1054,10 @@ export function PdfViewer({
         </div>
       </div>
 
-      {selection && toolbarPosition ? (
+      {selection ? (
         <div
           className="pdf-selection-toolbar"
-          style={{ left: toolbarPosition.left, top: toolbarPosition.top }}
+          ref={selectionToolbarRef}
           onMouseDown={(event) => event.preventDefault()}
           role="toolbar"
           aria-label="选区操作"
@@ -1174,8 +1199,8 @@ export function PdfViewer({
           ariaLabel="PDF 阅读操作"
           onClose={() => setViewerContextMenu(null)}
           items={[
-            { id: 'zoom-in', label: '放大 PDF', icon: <ZoomIn size={14} />, onSelect: () => changeScale(scaleFromStep(scaleRef.current, 1)) },
-            { id: 'zoom-out', label: '缩小 PDF', icon: <ZoomOut size={14} />, onSelect: () => changeScale(scaleFromStep(scaleRef.current, -1)) },
+            { id: 'zoom-in', label: '放大 PDF', icon: <ZoomIn size={14} />, disabled: scale >= MAX_PDF_SCALE, onSelect: () => changeScale(scaleFromStep(scaleRef.current, 1)) },
+            { id: 'zoom-out', label: '缩小 PDF', icon: <ZoomOut size={14} />, disabled: scale <= MIN_PDF_SCALE, onSelect: () => changeScale(scaleFromStep(scaleRef.current, -1)) },
             { id: 'fit-width', label: '适合阅读区宽度', icon: <Maximize2 size={14} />, separatorBefore: true, onSelect: fitToWidth },
             { id: 'find', label: '在文献中查找', icon: <Search size={14} />, onSelect: () => {
               setSearchOpen(true)
@@ -1231,7 +1256,7 @@ interface PdfPageViewProps {
   scale: number
   visible: boolean
   annotations: PdfAnnotation[]
-  cards: ProjectCardView[]
+  cardCount: number
   searchMatches: PdfTextSearchMatch[]
   activeSearchMatchId: string | null
   onSearchMatchReady: (id: string, element: HTMLElement) => void
@@ -1252,7 +1277,7 @@ const PdfPageView = memo(function PdfPageView({
   scale,
   visible,
   annotations,
-  cards,
+  cardCount,
   searchMatches,
   activeSearchMatchId,
   onSearchMatchReady,
@@ -1329,32 +1354,6 @@ const PdfPageView = memo(function PdfPageView({
     }
   }, [pageInfo.pageNumber, pdf, scale, visible])
 
-  useEffect(() => {
-    const host = textLayerRef.current
-    if (!host) return
-    const spans = Array.from(host.querySelectorAll<HTMLElement>('.textLayer span'))
-    let offset = 0
-    let activeElement: HTMLElement | null = null
-    for (const span of spans) {
-      span.classList.remove('pdf-search-match', 'current')
-      const textLength = span.textContent?.length ?? 0
-      const spanStart = offset
-      const spanEnd = offset + textLength
-      const overlapping = searchMatches.filter((match) => match.start < spanEnd && match.end > spanStart)
-      if (overlapping.length > 0) span.classList.add('pdf-search-match')
-      if (activeSearchMatchId && overlapping.some((match) => match.id === activeSearchMatchId)) {
-        span.classList.add('current')
-        activeElement ??= span
-      }
-      offset = spanEnd
-    }
-    if (activeElement && activeSearchMatchId) {
-      activeElement.dataset.matchId = activeSearchMatchId
-      onSearchMatchReady(activeSearchMatchId, activeElement)
-    }
-  }, [activeSearchMatchId, onSearchMatchReady, searchMatches, textLayerVersion])
-
-  const cardCount = cards.length
   return (
     <div
       className="pdf-page-shell"
@@ -1392,6 +1391,15 @@ const PdfPageView = memo(function PdfPageView({
         <>
           <canvas ref={canvasRef} className="pdf-page-canvas" aria-hidden="true" />
           <div ref={textLayerRef} className="pdf-text-layer-host" lang={textLanguage} />
+          {searchMatches.length > 0 && (
+            <PdfSearchOverlay
+              textLayerRef={textLayerRef}
+              textLayerVersion={textLayerVersion}
+              matches={searchMatches}
+              activeId={activeSearchMatchId}
+              onMatchReady={onSearchMatchReady}
+            />
+          )}
         </>
       ) : (
         <div className="pdf-page-lazy-placeholder">
@@ -1399,14 +1407,14 @@ const PdfPageView = memo(function PdfPageView({
           <small>滚动到附近后渲染</small>
         </div>
       )}
-      <div className="pdf-user-annotation-layer" aria-hidden="true">
+      {annotations.length > 0 && <div className="pdf-user-annotation-layer" aria-hidden="true">
         {annotations.map((annotation) => (
           <PdfAnnotationOverlay
             key={annotation.id}
             annotation={annotation}
           />
         ))}
-      </div>
+      </div>}
       {renderError ? (
         <div className="pdf-page-error">
           <AlertTriangle size={14} /> {renderError}
