@@ -178,6 +178,16 @@ export interface OutlineCardLink {
 
 export type WorkspaceSection = 'documents' | 'documentGroups' | 'categories' | 'researchRoles' | 'cards' | 'pdfAnnotations' | 'readingNotes' | 'outlineNodes' | 'outlineLinks'
 
+export interface CreatedCard {
+  cardId: string
+  annotationId: string
+}
+
+export interface ReadingIds {
+  annotationId?: string
+  noteId?: string
+}
+
 export interface WorkspaceSnapshot {
   projects: ProjectSummary[]
   currentProjectId: string | null
@@ -490,7 +500,7 @@ export interface UpdateOutlineCardLinkInput {
 }
 
 export interface InkstoneApi {
-  getWorkspace: (projectId?: string, sections?: WorkspaceSection[], cardIds?: string[]) => Promise<WorkspaceSnapshot>
+  getWorkspace: (projectId?: string, sections?: WorkspaceSection[], cardIds?: string[], readingIds?: ReadingIds) => Promise<WorkspaceSnapshot>
   getCardSource: (projectId: string, cardId: string) => Promise<CardSource>
   createProject: (input: CreateProjectInput) => Promise<string>
   updateProject: (input: UpdateProjectInput) => Promise<void>
@@ -523,7 +533,7 @@ export interface InkstoneApi {
   revealBackupDirectory: () => Promise<void>
   readPdf: (documentId: string) => Promise<ArrayBuffer>
   revealPdfInFileManager: (documentId: string) => Promise<void>
-  createCardFromSelection: (input: CreateCardFromSelectionInput) => Promise<string>
+  createCardFromSelection: (input: CreateCardFromSelectionInput) => Promise<CreatedCard>
   createPdfAnnotation: (input: CreatePdfAnnotationInput) => Promise<string>
   updatePdfAnnotation: (input: UpdatePdfAnnotationInput) => Promise<void>
   deletePdfAnnotation: (annotationId: string) => Promise<void>

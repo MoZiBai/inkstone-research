@@ -3,6 +3,7 @@ import { recordWorkspaceCommand } from './workspaceRefresh'
 import type {
   CreateCategoryInput,
   CreateCardFromSelectionInput,
+  CreatedCard,
   CreateDocumentInput,
   CreateDocumentGroupInput,
   CreateOutlineNodeInput,
@@ -22,6 +23,7 @@ import type {
   InkstoneApi,
   MoveOutlineNodeInput,
   OutlineCardLink,
+  ReadingIds,
   MoveDocumentToGroupInput,
   RemoveDocumentInput,
   UpdateCardInput,
@@ -43,13 +45,13 @@ import type {
 
 async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const result = await tauriInvoke<T>(command, args)
-  recordWorkspaceCommand(command, args)
+  recordWorkspaceCommand(command, args, result)
   return result
 }
 
 export const api: InkstoneApi = {
-  getWorkspace: (projectId?: string, sections?: WorkspaceSection[], cardIds?: string[]) =>
-    invoke<WorkspaceSnapshot>('get_workspace', { projectId, sections, cardIds }),
+  getWorkspace: (projectId?: string, sections?: WorkspaceSection[], cardIds?: string[], readingIds?: ReadingIds) =>
+    invoke<WorkspaceSnapshot>('get_workspace', { projectId, sections, cardIds, readingIds }),
   getCardSource: (projectId, cardId) => invoke<CardSource>('get_card_source', { projectId, cardId }),
   createProject: (input: CreateProjectInput) =>
     invoke<string>('create_project', { input }),
@@ -105,7 +107,7 @@ export const api: InkstoneApi = {
   revealPdfInFileManager: (documentId: string) =>
     invoke<void>('reveal_pdf_in_file_manager', { documentId }),
   createCardFromSelection: (input: CreateCardFromSelectionInput) =>
-    invoke<string>('create_card_from_selection', { input }),
+    invoke<CreatedCard>('create_card_from_selection', { input }),
   createPdfAnnotation: (input: CreatePdfAnnotationInput) =>
     invoke<string>('create_pdf_annotation', { input }),
   updatePdfAnnotation: (input: UpdatePdfAnnotationInput) =>

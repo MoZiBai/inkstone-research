@@ -56,6 +56,7 @@ import { api } from './lib/api'
 import { DatabaseTransferDialog } from './features/backup/DatabaseTransferDialog'
 import { formatBytes, formatDateTime, fileName } from './lib/formatting'
 import { consumeWorkspaceChanges, isCompleteCardUpdate, mergeWorkspace, type WorkspaceRefresh } from './lib/workspaceRefresh'
+import { mergeReadingChange, readingIds } from './lib/readingRefresh'
 import { readPreference, writePreference, usePersistentState } from './lib/preferences'
 import {
   filterAndSortProjects,
@@ -84,6 +85,7 @@ const tabs: Array<{
 
 export default function App(): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null)
+  const loadedSnapshot = useRef<WorkspaceSnapshot | null>(null)
   const [activeView, setActiveView] = usePersistentState<ViewId>('inkstone:active-view', 'reading')
   const [initialLoading, setInitialLoading] = useState(true)
   const [mutating, setMutating] = useState(false)
@@ -160,15 +162,25 @@ export default function App(): React.JSX.Element {
     const sequence = ++refreshSequence.current
     if (needsFullRefresh.current) refresh = {}
     try {
-      let next = await api.getWorkspace(projectId, refresh.sections, refresh.cardIds)
+      const next = await api.getWorkspace(projectId, refresh.sections, refresh.cardIds, readingIds(refresh.reading))
       if (sequence !== refreshSequence.current) return false
-      if (refresh.cardIds && next.currentProjectId === projectId && !isCompleteCardUpdate(next, refresh.cardIds)) {
-        refresh = {}
-        next = await api.getWorkspace(projectId)
+      const previous = loadedSnapshot.current
+      let merged: WorkspaceSnapshot | null
+      if (!refresh.sections || next.currentProjectId !== projectId) {
+        merged = next
+      } else if (refresh.reading) {
+        merged = mergeReadingChange(previous, next, refresh.reading)
+      } else if (previous?.currentProjectId !== projectId ||
+          (refresh.cardIds && !isCompleteCardUpdate(next, refresh.cardIds))) {
+        merged = null
+      } else {
+        merged = mergeWorkspace(previous, next, refresh)
       }
+      if (!merged) merged = await api.getWorkspace(projectId)
       if (sequence !== refreshSequence.current) return false
-      setSnapshot((previous) => mergeWorkspace(previous, next, refresh))
-      if (next.currentProjectId) writePreference('inkstone:last-project', next.currentProjectId)
+      loadedSnapshot.current = merged
+      setSnapshot(merged)
+      if (merged.currentProjectId) writePreference('inkstone:last-project', merged.currentProjectId)
       needsFullRefresh.current = false
       setFatalError(null)
       return true

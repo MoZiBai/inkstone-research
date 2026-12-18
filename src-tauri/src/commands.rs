@@ -17,12 +17,12 @@ use crate::models::{
     BatchUpdateCardsInput, CreateCardFromSelectionInput, CreateCategoryInput,
     CreateDocumentGroupInput, CreateDocumentInput, CreateOutlineNodeInput,
     CreatePdfAnnotationInput, CreateProjectInput, CreateReadingNoteInput, CreateResearchRoleInput,
-    DatabaseImportPreview, DatabaseImportResult, ImportPdfInput, ImportPdfResult,
-    MoveDocumentToGroupInput, MoveOutlineNodeInput, RemoveDocumentInput, UpdateBackupSettingsInput,
-    UpdateCardInput, UpdateCategoryInput, UpdateDocumentGroupInput, UpdateDocumentInput,
-    UpdateDocumentPrintPageMappingInput, UpdateOutlineCardLinkInput, UpdateOutlineNodeInput,
-    UpdatePdfAnnotationInput, UpdateProjectInput, UpdateReadingNoteInput, UpdateResearchRoleInput,
-    WorkspaceSnapshot,
+    CreatedCard, DatabaseImportPreview, DatabaseImportResult, ImportPdfInput, ImportPdfResult,
+    MoveDocumentToGroupInput, MoveOutlineNodeInput, ReadingIds, RemoveDocumentInput,
+    UpdateBackupSettingsInput, UpdateCardInput, UpdateCategoryInput, UpdateDocumentGroupInput,
+    UpdateDocumentInput, UpdateDocumentPrintPageMappingInput, UpdateOutlineCardLinkInput,
+    UpdateOutlineNodeInput, UpdatePdfAnnotationInput, UpdateProjectInput, UpdateReadingNoteInput,
+    UpdateResearchRoleInput, WorkspaceSnapshot,
 };
 use crate::pdf_files::{
     discard_managed_pdf, inspect_pdf_hash, managed_pdf_is_available, prepare_verified_pdf_copy,
@@ -331,6 +331,7 @@ pub async fn get_workspace(
     project_id: Option<String>,
     sections: Option<Vec<String>>,
     card_ids: Option<Vec<String>>,
+    reading_ids: Option<ReadingIds>,
     state: State<'_, AppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let repository = Arc::clone(&state.repository);
@@ -344,6 +345,7 @@ pub async fn get_workspace(
                 project_id.as_deref(),
                 Some(sections),
                 card_ids.as_deref(),
+                reading_ids.as_ref(),
             )?,
             None => guard.get_workspace(project_id.as_deref())?,
         };
@@ -956,7 +958,7 @@ pub async fn reveal_pdf_in_file_manager(
 pub async fn create_card_from_selection(
     input: CreateCardFromSelectionInput,
     state: State<'_, AppState>,
-) -> AppResult<String> {
+) -> AppResult<CreatedCard> {
     state
         .run_repository(move |repository| repository.create_card_from_selection(input))
         .await

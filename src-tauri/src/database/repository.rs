@@ -13,10 +13,10 @@ use crate::models::{
     BackupCleanupResult, BackupPreferences, BackupRecord, BatchUpdateCardsInput, CardSource,
     CreateCardFromSelectionInput, CreateCategoryInput, CreateDocumentGroupInput,
     CreateDocumentInput, CreateOutlineNodeInput, CreatePdfAnnotationInput, CreateProjectInput,
-    CreateReadingNoteInput, CreateResearchRoleInput, DatabaseImportPreview, DocumentGroup,
-    DocumentSummary, ImportPdfInput, ImportPdfResult, MoveDocumentToGroupInput,
+    CreateReadingNoteInput, CreateResearchRoleInput, CreatedCard, DatabaseImportPreview,
+    DocumentGroup, DocumentSummary, ImportPdfInput, ImportPdfResult, MoveDocumentToGroupInput,
     MoveOutlineNodeInput, OutlineCardLink, OutlineNode, OutlinePlacement, PdfAnnotation,
-    ProjectCardView, ProjectSummary, ReadingNote, RemoveDocumentInput, ResearchRole,
+    ProjectCardView, ProjectSummary, ReadingIds, ReadingNote, RemoveDocumentInput, ResearchRole,
     SynthesisCategory, UpdateCardInput, UpdateCategoryInput, UpdateDocumentGroupInput,
     UpdateDocumentInput, UpdateDocumentPrintPageMappingInput, UpdateOutlineCardLinkInput,
     UpdateOutlineNodeInput, UpdatePdfAnnotationInput, UpdateProjectInput, UpdateReadingNoteInput,
@@ -108,7 +108,7 @@ impl Repository {
         requested_project_id: Option<&str>,
         sections: Option<&[String]>,
     ) -> AppResult<WorkspaceSnapshot> {
-        self.get_workspace_updates(requested_project_id, sections, None)
+        self.get_workspace_updates(requested_project_id, sections, None, None)
     }
 
     pub fn get_workspace_updates(
@@ -116,6 +116,7 @@ impl Repository {
         requested_project_id: Option<&str>,
         sections: Option<&[String]>,
         card_ids: Option<&[String]>,
+        reading_ids: Option<&ReadingIds>,
     ) -> AppResult<WorkspaceSnapshot> {
         let projects = {
             let mut statement = self.connection.prepare(
@@ -441,17 +442,24 @@ impl Repository {
             card.research_roles = roles_by_card.remove(&card.id).unwrap_or_default();
         }
 
+        // Single reading edits can reuse an existing highlight or remove the original
+        // note. Keep both lookups scoped to this project, including after a fallback.
+        let reading_ids = reading_ids.filter(|_| sections.is_some());
+        let reading_filter = |id: Option<&str>| if id.is_some() { "AND id = ?2" } else { "" };
         let pdf_annotations = if include("pdfAnnotations") {
-            let mut statement = self.connection.prepare(
+            let id = reading_ids.and_then(|ids| ids.annotation_id.as_deref());
+            let filter = reading_filter(id);
+            let mut statement = self.connection.prepare(&format!(
                 r#"
                 SELECT id, project_id, document_id, kind, page_number, color,
                        selected_text, locator_json, comment, created_at, updated_at, source_hash
                 FROM pdf_annotations
-                WHERE project_id = ?1
-                ORDER BY document_id, page_number, created_at
+                WHERE project_id = ?1 {filter}
+                ORDER BY document_id, page_number, created_at, id
                 "#,
-            )?;
-            let rows = statement.query_map(params![project_id], |row| {
+            ))?;
+            let keys = rusqlite::params_from_iter(std::iter::once(project_id).chain(id));
+            let rows = statement.query_map(keys, |row| {
                 Ok(PdfAnnotation {
                     source_hash: row.get(11)?,
                     id: row.get(0)?,
@@ -473,16 +481,19 @@ impl Repository {
         };
 
         let reading_notes = if include("readingNotes") {
-            let mut statement = self.connection.prepare(
+            let id = reading_ids.and_then(|ids| ids.note_id.as_deref());
+            let filter = reading_filter(id);
+            let mut statement = self.connection.prepare(&format!(
                 r#"
                 SELECT id, project_id, document_id, kind, content, selected_text,
                        page_number, locator_json, created_at, updated_at, source_hash, context_before, context_after
                 FROM reading_notes
-                WHERE project_id = ?1
-                ORDER BY document_id, created_at DESC
+                WHERE project_id = ?1 {filter}
+                ORDER BY document_id, created_at DESC, id
                 "#,
-            )?;
-            let rows = statement.query_map(params![project_id], |row| {
+            ))?;
+            let keys = rusqlite::params_from_iter(std::iter::once(project_id).chain(id));
+            let rows = statement.query_map(keys, |row| {
                 Ok(ReadingNote {
                     source_hash: row.get(10)?,
                     context_before: row.get(11)?,
@@ -1892,7 +1903,7 @@ impl Repository {
     pub fn create_card_from_selection(
         &mut self,
         input: CreateCardFromSelectionInput,
-    ) -> AppResult<String> {
+    ) -> AppResult<CreatedCard> {
         validate_selection_text(&input.raw_text)?;
         let display_text = required_long_text(&input.display_text, "卡片摘录文字", 50_000)?;
         validate_locator(&input.locator_json, input.pdf_page)?;
@@ -1982,7 +1993,7 @@ impl Repository {
             return Err(AppError::Validation(message.into()));
         }
 
-        selection::ensure_highlight(&transaction, &input, &now)?;
+        let annotation_id = selection::ensure_highlight(&transaction, &input, &now)?;
 
         let category_id: String = transaction
             .query_row(
@@ -2032,7 +2043,10 @@ impl Repository {
             transaction.execute("DELETE FROM reading_notes WHERE id = ?1", params![note_id])?;
         }
         transaction.commit()?;
-        Ok(card_id)
+        Ok(CreatedCard {
+            card_id,
+            annotation_id,
+        })
     }
 
     pub fn create_pdf_annotation(&mut self, input: CreatePdfAnnotationInput) -> AppResult<String> {
@@ -3785,7 +3799,7 @@ mod tests {
             .unwrap();
         let ids = [target.id.clone(), "not-in-this-project".to_owned()];
         let load = |project| {
-            repo.get_workspace_updates(Some(project), Some(&["cards".to_owned()]), Some(&ids))
+            repo.get_workspace_updates(Some(project), Some(&["cards".to_owned()]), Some(&ids), None)
         };
         let delta = load("seed-project-tombs")?;
         assert_eq!(delta.cards.len(), 1);
@@ -4614,7 +4628,8 @@ mod tests {
                 source_reading_note_id: Some(note_id.clone()),
                 highlight_color: None,
             })
-            .expect("convert note to card");
+            .expect("convert note to card")
+            .card_id;
 
         let snapshot = repository
             .get_workspace(Some("seed-project-tombs"))
@@ -5612,7 +5627,8 @@ mod tests {
                     source_reading_note_id: None,
                     highlight_color: None,
                 })
-                .expect("create card from selection");
+                .expect("create card from selection")
+                .card_id;
             let annotation_id: String = repository
                 .connection
                 .query_row(

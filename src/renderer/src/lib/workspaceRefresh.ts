@@ -1,4 +1,5 @@
 import type { WorkspaceSection, WorkspaceSnapshot } from '@shared/types'
+import { readingChange, type ReadingChange } from './readingRefresh'
 
 const sectionsByCommand: Record<string, WorkspaceSection[]> = {
   restore_outline_link: ['outlineLinks'],
@@ -16,12 +17,14 @@ const sectionsByCommand: Record<string, WorkspaceSection[]> = {
 export interface WorkspaceRefresh {
   sections?: WorkspaceSection[]
   cardIds?: string[]
+  reading?: ReadingChange
 }
 
 const pending = new Set<WorkspaceSection>()
 const changedCards = new Set<string>()
 let allCards = false
 let fullRefresh = false
+let reading: ReadingChange | undefined
 
 function affectedCardIds(command: string, args?: Record<string, unknown>): unknown[] {
   const input = args?.input as { cardId?: string; cardIds?: string[] } | undefined
@@ -31,12 +34,13 @@ function affectedCardIds(command: string, args?: Record<string, unknown>): unkno
   return []
 }
 
-export function recordWorkspaceCommand(command: string, args?: Record<string, unknown>): void {
+export function recordWorkspaceCommand(command: string, args?: Record<string, unknown>, result?: unknown): void {
   const sections = sectionsByCommand[command]
   if (!sections) {
     if (['create_project', 'update_project', 'remove_project', 'remove_document', 'restore_document', 'import_database', 'import_project_database'].includes(command)) fullRefresh = true
     return
   }
+  reading = pending.size ? undefined : readingChange(command, args, result)
   for (const section of sections) pending.add(section)
   if (!allCards && sections.includes('cards')) {
     const ids = affectedCardIds(command, args)
@@ -51,11 +55,16 @@ export function recordWorkspaceCommand(command: string, args?: Record<string, un
 export function consumeWorkspaceChanges(): WorkspaceRefresh {
   const sections = !fullRefresh && pending.size > 0 ? [...pending] : undefined
   const cardIds = sections && !allCards && changedCards.size ? [...changedCards] : undefined
+  const change = sections && reading
   pending.clear()
   changedCards.clear()
   allCards = false
   fullRefresh = false
-  return { sections, cardIds }
+  reading = undefined
+  if (change?.kind === 'excerpt') {
+    return { sections: ['cards', 'pdfAnnotations'], cardIds: [change.created.cardId], reading: change }
+  }
+  return { sections, cardIds, reading: change }
 }
 
 export function isCompleteCardUpdate(next: WorkspaceSnapshot, ids: string[]): boolean {

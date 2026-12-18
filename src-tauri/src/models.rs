@@ -111,6 +111,20 @@ pub struct ProjectCardView {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CreatedCard {
+    pub card_id: String,
+    pub annotation_id: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingIds {
+    pub annotation_id: Option<String>,
+    pub note_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CardSource {
     pub raw_text: String,
     pub clean_text: String,
