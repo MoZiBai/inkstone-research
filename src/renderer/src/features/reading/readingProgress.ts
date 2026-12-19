@@ -86,6 +86,3 @@ export function saveReadingProgress(documentId: string, progress: ReadingProgres
   const value = normalizeReadingProgress(progress)
   writePreference(progressKey(documentId, fileHash), fileHash ? { ...value, fileHash } : value)
 }
-export function canvasOutputScale(width: number, height: number, deviceScale: number): number {
-  return Math.min(Math.max(1, deviceScale), 2, Math.sqrt(20_000_000 / Math.max(1, width * height)), 8192 / Math.max(1, width, height))
-}

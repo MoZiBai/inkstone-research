@@ -35,7 +35,7 @@ import type {
 import { api } from '../../lib/api'
 import { ANNOTATION_COLORS, loadDefaultAnnotationColors, saveDefaultAnnotationColor } from './annotationColors'
 import {
-  canvasOutputScale, pagePosition, readerViewport, readReadingProgress, restorePagePosition, saveReadingProgress,
+  pagePosition, readerViewport, readReadingProgress, restorePagePosition, saveReadingProgress,
   visiblePageLeft
 } from './readingProgress'
 import { ContextMenu } from '../../components/ContextMenu'
@@ -51,11 +51,33 @@ import { MAX_PDF_SCALE, MIN_PDF_SCALE, pageZoomAnchor, scaleForPage, scaleFromCt
 import { findPdfTextMatches, nextPdfSearchIndex, type PdfTextSearchMatch } from './pdfSearch'
 import { PdfSearchOverlay } from './PdfSearchOverlay'
 import { PdfPageStack } from './PdfPageStack'
+import { renderPdfCanvas } from './pdfRaster'
 
 GlobalWorkerOptions.workerSrc = workerUrl
 
 const EMPTY_PDF_ANNOTATIONS: PdfAnnotation[] = []
 const EMPTY_PDF_SEARCH_MATCHES: PdfTextSearchMatch[] = []
+const ZOOM_REDRAW_DELAY_MS = 80
+
+// Moving a window between displays can change the device scale without
+// changing the PDF zoom or firing a resize on the reading pane.
+function useDeviceScale(): number {
+  const [density, setDensity] = useState(() => window.devicePixelRatio || 1)
+  useEffect(() => {
+    const resolution = window.matchMedia(`(resolution: ${density}dppx)`)
+    const update = (): void => setDensity(window.devicePixelRatio || 1)
+    resolution.addEventListener('change', update)
+    window.addEventListener('resize', update)
+    window.addEventListener('focus', update)
+    update()
+    return () => {
+      resolution.removeEventListener('change', update)
+      window.removeEventListener('resize', update)
+      window.removeEventListener('focus', update)
+    }
+  }, [density])
+  return density
+}
 
 interface PdfViewerProps {
   isActive: boolean
@@ -114,6 +136,7 @@ export function PdfViewer({
   onFocusHandled,
   onNotify
 }: PdfViewerProps): React.JSX.Element {
+  const deviceScale = useDeviceScale()
   const [resume] = useState(() => readReadingProgress(document.id, document.fileHash))
   const latestProgressRef = useRef(resume)
   const [positionRestored, setPositionRestored] = useState(false)
@@ -1079,6 +1102,7 @@ export function PdfViewer({
               pdf={pdf}
               textLanguage={textLanguage}
               scale={scaleForPage(zoom, pageInfo.width)}
+              deviceScale={deviceScale}
               visible={visiblePages.has(pageInfo.pageNumber)}
               annotations={visiblePages.has(pageInfo.pageNumber) ? pageAnnotations.get(pageInfo.pageNumber) ?? EMPTY_PDF_ANNOTATIONS : EMPTY_PDF_ANNOTATIONS}
               cardCount={cardsByPage.get(pageInfo.pageNumber) ?? 0}
@@ -1293,6 +1317,7 @@ interface PdfPageViewProps {
   pdf: PDFDocumentProxy
   textLanguage: string
   scale: number
+  deviceScale: number
   visible: boolean
   annotations: PdfAnnotation[]
   cardCount: number
@@ -1314,6 +1339,7 @@ const PdfPageView = memo(function PdfPageView({
   pdf,
   textLanguage,
   scale,
+  deviceScale,
   visible,
   annotations,
   cardCount,
@@ -1324,74 +1350,82 @@ const PdfPageView = memo(function PdfPageView({
   onAnnotationClick,
   pageRef
 }: PdfPageViewProps): React.JSX.Element {
-  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const surfaceRef = useRef<HTMLDivElement>(null)
   const textLayerRef = useRef<HTMLDivElement>(null)
+  const activeTextLayer = useRef<TextLayerBuilder | null>(null)
   const [renderError, setRenderError] = useState<string | null>(null)
   const [textLayerVersion, setTextLayerVersion] = useState(0)
   const pageWidth = pageInfo.width * scale
   const pageHeight = pageInfo.height * scale
 
-  useEffect(() => {
-    if (!visible) return
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current
+    return () => releaseCanvas(surface?.firstElementChild)
+  }, [visible])
+
+  // Only a change of document geometry invalidates selection and search.
+  useLayoutEffect(() => () => {
+    activeTextLayer.current?.cancel()
+    activeTextLayer.current = null
+  }, [pageInfo.pageNumber, pdf, scale, visible])
+
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current
+    const textLayerContainer = textLayerRef.current
+    if (!visible || !surface || !textLayerContainer) return
     let cancelled = false
-    let page: PDFPageProxy | null = null
     let renderTask: RenderTask | null = null
     let textLayer: TextLayerBuilder | null = null
 
     const render = async (): Promise<void> => {
-      const canvas = canvasRef.current
-      const textLayerContainer = textLayerRef.current
-      if (!canvas || !textLayerContainer) return
+      let page: PDFPageProxy | null = null
+      const canvas = document.createElement('canvas')
       setRenderError(null)
-      textLayerContainer.replaceChildren()
       try {
         page = await pdf.getPage(pageInfo.pageNumber)
         if (cancelled) return
         const viewport = page.getViewport({ scale })
-        // Keep high zoom useful for figures without allocating a second full
-        // device-pixel copy of a page once the CSS zoom is already large.
-        const outputScale = canvasOutputScale(viewport.width, viewport.height, window.devicePixelRatio || 1)
-        canvas.width = Math.max(1, Math.floor(viewport.width * outputScale))
-        canvas.height = Math.max(1, Math.floor(viewport.height * outputScale))
-        canvas.style.width = `${viewport.width}px`
-        canvas.style.height = `${viewport.height}px`
-        const context = canvas.getContext('2d', { alpha: false })
-        if (!context) throw new Error('当前环境无法创建画布。')
-        context.save()
-        context.fillStyle = '#ffffff'
-        context.fillRect(0, 0, canvas.width, canvas.height)
-        context.restore()
-        renderTask = page.render({
-          canvasContext: context,
-          canvas,
-          viewport,
-          transform:
-            outputScale === 1 ? undefined : [outputScale, 0, 0, outputScale, 0, 0]
-        })
+        canvas.className = 'pdf-page-canvas'
+        renderTask = renderPdfCanvas(page, viewport, canvas, deviceScale)
         await renderTask.promise
+        renderTask = null
         if (cancelled) return
-        textLayer = new TextLayerBuilder({
-          pdfPage: page
-        })
+        surface.replaceChildren(canvas)
+        releaseCanvas(previous)
+        if (activeTextLayer.current) return
+        textLayer = new TextLayerBuilder({ pdfPage: page })
         await textLayer.render({ viewport })
         if (cancelled) return
         textLayerContainer.replaceChildren(textLayer.div)
+        activeTextLayer.current = textLayer
+        textLayer = null
         setTextLayerVersion((version) => version + 1)
       } catch (error) {
         if (!cancelled) setRenderError(normalizePdfError(error))
       } finally {
+        if (!canvas.parentNode) releaseCanvas(canvas)
         page?.cleanup()
       }
     }
 
-    void render()
+    // Fit the previous frame to the new bounds before the next paint. Render
+    // from the PDF once a burst of wheel events settles.
+    const previous = surface.firstElementChild
+    let timer: number | undefined
+    if (previous instanceof HTMLCanvasElement) {
+      previous.style.removeProperty('width')
+      previous.style.removeProperty('height')
+      timer = window.setTimeout(render, ZOOM_REDRAW_DELAY_MS)
+    } else {
+      void render()
+    }
     return () => {
       cancelled = true
+      window.clearTimeout(timer)
       renderTask?.cancel()
       textLayer?.cancel()
-      page?.cleanup()
     }
-  }, [pageInfo.pageNumber, pdf, scale, visible])
+  }, [pageInfo.pageNumber, pdf, scale, deviceScale, visible])
 
   return (
     <div
@@ -1429,10 +1463,11 @@ const PdfPageView = memo(function PdfPageView({
     >
       {visible ? (
         <>
-          <canvas ref={canvasRef} className="pdf-page-canvas" aria-hidden="true" />
+          <div ref={surfaceRef} aria-hidden="true" />
           <div ref={textLayerRef} className="pdf-text-layer-host" lang={textLanguage} />
           {searchMatches.length > 0 && (
             <PdfSearchOverlay
+              key={scale}
               textLayerRef={textLayerRef}
               textLayerVersion={textLayerVersion}
               matches={searchMatches}
@@ -1464,6 +1499,10 @@ const PdfPageView = memo(function PdfPageView({
     </div>
   )
 })
+
+function releaseCanvas(element: Element | null | undefined): void {
+  if (element instanceof HTMLCanvasElement) element.width = element.height = 0
+}
 
 interface PdfAnnotationOverlayProps {
   annotation: PdfAnnotation

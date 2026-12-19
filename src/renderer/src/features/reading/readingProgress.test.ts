@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readPreference, writePreference } from '../../lib/preferences'
 import {
-  canvasOutputScale, INITIAL_READING_PROGRESS, normalizeReadingProgress, pagePosition, readReadingProgress,
+  INITIAL_READING_PROGRESS, normalizeReadingProgress, pagePosition, readReadingProgress,
   restorePagePosition, saveReadingProgress, visiblePageLeft
 } from './readingProgress'
 
@@ -84,16 +84,5 @@ describe('PDF page positions', () => {
     expect(visiblePageLeft(narrow, portrait, 4)).toBe(355)
     expect(visiblePageLeft(narrow, portrait, 435)).toBe(610)
     expect(visiblePageLeft(narrow, portrait, 906)).toBe(913)
-  })
-})
-
-describe('PDF canvas memory budget', () => {
-  it('caps high-zoom render surfaces without changing the CSS zoom', () => {
-    for (const [width, height] of [[600, 800], [3000, 4200], [9000, 12000]] as const) {
-      const scale = canvasOutputScale(width, height, 3)
-      expect(width * height * scale * scale).toBeLessThanOrEqual(20_000_001)
-      expect(Math.max(width, height) * scale).toBeLessThanOrEqual(8192)
-      expect(scale).toBeLessThanOrEqual(2)
-    }
   })
 })
