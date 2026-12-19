@@ -1,6 +1,6 @@
 [package]
 name = "inkstone-research"
-version = "0.1.0"
+version = "0.2.0"
 description = "砚台：面向深度阅读、资料摘录与想法整理的本地卡片工作台"
 authors = ["Inkstone Research"]
 edition = "2021"
