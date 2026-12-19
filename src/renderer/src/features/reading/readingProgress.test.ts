@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readPreference, writePreference } from '../../lib/preferences'
-import { canvasOutputScale, INITIAL_READING_PROGRESS, normalizeReadingProgress, readReadingProgress, saveReadingProgress } from './readingProgress'
+import {
+  canvasOutputScale, INITIAL_READING_PROGRESS, normalizeReadingProgress, pagePosition, readReadingProgress,
+  restorePagePosition, saveReadingProgress, visiblePageLeft
+} from './readingProgress'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -41,6 +44,46 @@ describe('reading preferences', () => {
     expect(readReadingProgress('book-a', 'original')).toEqual(first)
     expect(readReadingProgress('book-a', 'revision')).toEqual(revision)
     expect(readReadingProgress('book-b', 'original')).toEqual(INITIAL_READING_PROGRESS)
+  })
+})
+
+describe('PDF page positions', () => {
+  const view = { top: 160, left: 480, width: 680, height: 800, scrollWidth: 2720, scrollLeft: 1304, scrollTop: 4000 }
+  const page = { top: -375, left: -229, width: 1530, height: 1980 }
+
+  it('retains the content at the centre even before the widest page is known', () => {
+    const position = normalizeReadingProgress({ ...pagePosition(view, page), page: 180 })
+    const initial = { ...view, scrollWidth: 1590, scrollLeft: 0, scrollTop: 0 }
+    const initialPage = { ...page, left: 510, top: 5200 }
+    const target = restorePagePosition(initial, initialPage, position)
+    expect(target.left).toBeCloseTo(739)
+    expect(target.top).toBeCloseTo(5575)
+    expect(restorePagePosition(view, page, position)).toEqual({ left: 1304, top: 4000 })
+  })
+
+  it('preserves the margin above a short page and still supports old scrollbar-only records', () => {
+    const figure = { ...page, height: 330, top: view.top + 72 }
+    const position = normalizeReadingProgress(pagePosition(view, figure))
+    expect(restorePagePosition(view, figure, position).top).toBe(view.scrollTop)
+    expect(restorePagePosition(view, figure, { ...INITIAL_READING_PROGRESS, left: 0.55 }))
+      .toEqual({ left: 1122, top: view.scrollTop + 72 - 16 })
+    expect(normalizeReadingProgress({ centerX: Infinity, topGap: NaN })).toEqual(INITIAL_READING_PROGRESS)
+  })
+
+  it('keeps same-width panning and brings a narrower page back after a foldout', () => {
+    const narrow = { ...view, left: 445, width: 360, scrollLeft: 1268 }
+    expect(visiblePageLeft(narrow, { ...page, left: -808, width: 1598 })).toBe(1268)
+    expect(visiblePageLeft(narrow, { ...page, left: -468, width: 918 })).toBe(355)
+    expect(visiblePageLeft(narrow, { ...page, left: -168, width: 318 })).toBe(634)
+    expect(visiblePageLeft(view, page)).toBe(1304)
+  })
+
+  it('keeps a targeted card or search term at either edge in view after leaving the foldout', () => {
+    const narrow = { ...view, left: 445, width: 360, scrollLeft: 1268 }
+    const portrait = { ...page, left: -468, width: 918 }
+    expect(visiblePageLeft(narrow, portrait, 4)).toBe(355)
+    expect(visiblePageLeft(narrow, portrait, 435)).toBe(610)
+    expect(visiblePageLeft(narrow, portrait, 906)).toBe(913)
   })
 })
 

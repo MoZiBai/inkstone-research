@@ -34,7 +34,10 @@ import type {
 } from '@shared/types'
 import { api } from '../../lib/api'
 import { ANNOTATION_COLORS, loadDefaultAnnotationColors, saveDefaultAnnotationColor } from './annotationColors'
-import { readReadingProgress, saveReadingProgress, canvasOutputScale } from './readingProgress'
+import {
+  canvasOutputScale, pagePosition, readerViewport, readReadingProgress, restorePagePosition, saveReadingProgress,
+  visiblePageLeft
+} from './readingProgress'
 import { ContextMenu } from '../../components/ContextMenu'
 import type { Notify } from '../../types'
 import {
@@ -44,9 +47,10 @@ import {
   pdfLocatorContainsPoint,
   type PdfSelection
 } from './pdfLocator'
-import { clampPdfScale, MAX_PDF_SCALE, MIN_PDF_SCALE, scaleFromCtrlWheel, scaleFromStep, scaleToFit } from './pdfZoom'
+import { MAX_PDF_SCALE, MIN_PDF_SCALE, pageZoomAnchor, scaleForPage, scaleFromCtrlWheel, scaleFromStep, type PdfZoom } from './pdfZoom'
 import { findPdfTextMatches, nextPdfSearchIndex, type PdfTextSearchMatch } from './pdfSearch'
 import { PdfSearchOverlay } from './PdfSearchOverlay'
+import { PdfPageStack } from './PdfPageStack'
 
 GlobalWorkerOptions.workerSrc = workerUrl
 
@@ -119,10 +123,10 @@ export function PdfViewer({
   const pageRefCallbacks = useRef(
     new Map<number, (element: HTMLDivElement | null) => void>()
   )
-  const loadingTaskRef = useRef<PDFDocumentLoadingTask | null>(null)
-  const pdfRef = useRef<PDFDocumentProxy | null>(null)
-  const fitModeRef = useRef(resume.fitWidth)
-  const scaleRef = useRef(resume.scale)
+  const [zoom, setZoom] = useState<PdfZoom>(() => resume.fitWidth
+    ? { mode: 'fit', availableWidth: 0 }
+    : { mode: 'manual', scale: resume.scale })
+  const zoomRef = useRef(zoom)
   const zoomAnchor = useRef<{ page: number; x: number; y: number; left: number; top: number } | null>(null)
   const searchJump = useRef<PdfTextSearchMatch | null>(null)
   const navigation = useRef(0)
@@ -135,10 +139,11 @@ export function PdfViewer({
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null)
   const [textLanguage, setTextLanguage] = useState('und')
   const [pages, setPages] = useState<PageInfo[]>([])
+  const widestPage = useMemo(() => pages.reduce((width, page) => Math.max(width, page.width), 0), [pages])
   const [numPages, setNumPages] = useState(0)
-  const [scale, setScale] = useState(resume.scale)
   const [currentPage, setCurrentPage] = useState(resume.page)
-  const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set([1, 2]))
+  const scale = scaleForPage(zoom, pages[currentPage - 1]?.width ?? 0)
+  const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set([resume.page]))
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState('')
   const [selection, setSelection] = useState<PdfSelection | null>(null)
@@ -231,8 +236,6 @@ export function PdfViewer({
     let cancelled = false
     let loadingTask: PDFDocumentLoadingTask | null = null
     let loadedPdf: PDFDocumentProxy | null = null
-    fitModeRef.current = resume.fitWidth
-    scaleRef.current = resume.scale
     focusHandledRef.current = 0
     setPdf(null)
     setTextLanguage('und')
@@ -240,8 +243,6 @@ export function PdfViewer({
     pageRefs.current.clear()
     setNumPages(0)
     setCurrentPage(resume.page)
-    setScale(resume.scale)
-    setVisiblePages(new Set([1, 2]))
     setSelection(null)
     setAnnotationMenu(null)
     setSelectionColorPicker(null)
@@ -260,13 +261,11 @@ export function PdfViewer({
         if (cancelled) return
         const data = new Uint8Array(buffer)
         loadingTask = getDocument({ data })
-        loadingTaskRef.current = loadingTask
         loadedPdf = await loadingTask.promise
         if (cancelled) {
           await loadedPdf.cleanup()
           return
         }
-        pdfRef.current = loadedPdf
         setPdf(loadedPdf)
         setNumPages(loadedPdf.numPages)
         // PDF.js measures generic fonts using the catalog language (or the
@@ -279,34 +278,43 @@ export function PdfViewer({
           }
         }).catch(() => { /* Missing metadata must not block the reader. */ })
 
-        // The first page is enough to show the reader. Use its dimensions as a
-        // temporary estimate for the remaining pages, then refine those sizes
-        // in small batches in the background. A large monograph should not
-        // remain blank while every page is being inspected serially.
-        const firstPage = await loadedPdf.getPage(1)
+        // Only the cover and the reader's saved page are needed to resume.
+        // Refine the other page sizes in batches while the user reads.
+        const pageDocument = loadedPdf
+        const startPage = Math.min(resume.page, pageDocument.numPages)
+        const [firstPage, resumedPage] = await Promise.all([
+          pageDocument.getPage(1),
+          startPage > 1 ? pageDocument.getPage(startPage).catch(() => null) : null
+        ])
+        if (cancelled) return
         const firstViewport = firstPage.getViewport({ scale: 1 })
         const estimatedSize = {
           width: firstViewport.width,
           height: firstViewport.height
         }
         firstPage.cleanup()
-        const initialPages = Array.from({ length: loadedPdf.numPages }, (_, index) => ({
+        const initialPages = Array.from({ length: pageDocument.numPages }, (_, index) => ({
           pageNumber: index + 1,
           ...estimatedSize
         }))
-        if (cancelled) return
+        if (resumedPage) {
+          const { width, height } = resumedPage.getViewport({ scale: 1 })
+          initialPages[startPage - 1] = { pageNumber: startPage, width, height }
+          resumedPage.cleanup()
+        }
         setPages(initialPages)
-        setVisiblePages(new Set([1, 2].filter((page) => page <= loadedPdf!.numPages)))
+        setVisiblePages(new Set([startPage]))
         setLoadState('ready')
 
-        const pageDocument = loadedPdf
         const batchSize = 4
+        let pending = new Map<number, PageInfo>()
+        let lastUpdate = performance.now()
         for (let start = 2; start <= pageDocument.numPages; start += batchSize) {
           if (cancelled) return
           const pageNumbers = Array.from(
             { length: Math.min(batchSize, pageDocument.numPages - start + 1) },
             (_, index) => start + index
-          )
+          ).filter((pageNumber) => !resumedPage || pageNumber !== startPage)
           const batch = await Promise.all(
             pageNumbers.map(async (pageNumber): Promise<PageInfo | null> => {
               let page: PDFPageProxy | null = null
@@ -329,13 +337,15 @@ export function PdfViewer({
             })
           )
           if (cancelled) return
-          const refined = new Map(
-            batch
-              .filter((page): page is PageInfo => page !== null &&
-                (page.width !== estimatedSize.width || page.height !== estimatedSize.height))
-              .map((page) => [page.pageNumber, page] as const)
-          )
-          if (refined.size > 0) {
+          for (const page of batch) {
+            if (page && (page.width !== estimatedSize.width || page.height !== estimatedSize.height)) {
+              pending.set(page.pageNumber, page)
+            }
+          }
+          if (pending.size && (performance.now() - lastUpdate >= 80 || start + batchSize > pageDocument.numPages)) {
+            const refined = pending
+            pending = new Map()
+            lastUpdate = performance.now()
             setPages((current) => current.map((page) => refined.get(page.pageNumber) ?? page))
           }
           // Yield between batches so scrolling and selection remain responsive.
@@ -351,12 +361,10 @@ export function PdfViewer({
     void load()
     return () => {
       cancelled = true
-      loadingTaskRef.current = null
       if (loadingTask) void loadingTask.destroy()
       if (loadedPdf) void loadedPdf.cleanup()
-      pdfRef.current = null
     }
-  }, [document.id])
+  }, [document.id, resume])
 
   useEffect(() => {
     if (!searchOpen || !pdf) return undefined
@@ -432,29 +440,32 @@ export function PdfViewer({
     if (!isActive || focusToken) cancelSearchJump()
   }, [isActive, focusToken, cancelSearchJump])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     currentPageRef.current = currentPage
-    if (positionRestored) onCurrentPageChange(currentPage)
-  }, [currentPage, onCurrentPageChange, positionRestored])
+    if (!isActive || !positionRestored) return
+    const root = stageRef.current
+    const element = pageRefs.current.get(currentPage)
+    if (root?.clientWidth && element && root.scrollWidth > root.clientWidth) {
+      const left = visiblePageLeft(readerViewport(root), element.getBoundingClientRect())
+      if (Math.abs(left - root.scrollLeft) >= 0.5) root.scrollLeft = left
+    }
+    onCurrentPageChange(currentPage)
+  }, [currentPage, isActive, onCurrentPageChange, positionRestored])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isActive || loadState !== 'ready' || pages.length === 0 || positionRestored) return
+    if (zoom.mode === 'fit' && !zoom.availableWidth) return
     const root = stageRef.current
     if (!root || root.clientWidth === 0) return
     const page = Math.min(resume.page, pages.length)
-    const frame = window.requestAnimationFrame(() => {
-      const element = pageRefs.current.get(page)
-      if (!element) return
-      const bounds = root.getBoundingClientRect()
-      const rect = element.getBoundingClientRect()
-      const offset = resume.offset > 0 ? resume.offset * rect.height : -16
-      root.scrollTo({ top: Math.max(0, root.scrollTop + rect.top - bounds.top + offset), left: resume.left * Math.max(0, root.scrollWidth - root.clientWidth), behavior: 'instant' })
-      currentPageRef.current = page
-      setCurrentPage(page)
-      setPositionRestored(true)
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [isActive, loadState, pages.length, positionRestored, resume, scale])
+    const element = pageRefs.current.get(page)
+    if (!element) return
+    const target = restorePagePosition(readerViewport(root), element.getBoundingClientRect(), resume)
+    root.scrollTo({ ...target, behavior: 'instant' })
+    currentPageRef.current = page
+    setCurrentPage(page)
+    setPositionRestored(true)
+  }, [isActive, loadState, pages.length, positionRestored, resume, zoom])
 
   useEffect(() => {
     if (!isActive || !positionRestored) return
@@ -462,24 +473,30 @@ export function PdfViewer({
     if (!root) return
     const capture = (): void => {
       const page = currentPageRef.current
-      const rect = pageRefs.current.get(page)?.getBoundingClientRect()
-      const bounds = root.getBoundingClientRect()
+      const element = pageRefs.current.get(page)
+      const rect = element?.getBoundingClientRect()
+      const view = readerViewport(root)
       // Hidden views have zero-sized bounds. Keep the last visible position.
-      if (!rect || rect.height <= 0 || bounds.width <= 0 || bounds.height <= 0) return
+      if (!rect?.height || !rect.width || !view.width || !view.height) return
+      if (rect.bottom <= view.top || rect.top >= view.top + view.height) return
       latestProgressRef.current = {
-        page, scale: scaleRef.current, fitWidth: fitModeRef.current,
-        offset: Math.max(0, (bounds.top - rect.top) / rect.height),
-        left: root.scrollLeft / Math.max(1, root.scrollWidth - root.clientWidth)
+        page, scale: Number(element?.dataset.scale), fitWidth: zoomRef.current.mode === 'fit',
+        ...pagePosition(view, rect)
       }
     }
     const save = (): void => saveReadingProgress(document.id, latestProgressRef.current, document.fileHash)
     let timer: number | undefined
-    const onScroll = (): void => { capture(); window.clearTimeout(timer); timer = window.setTimeout(() => { capture(); save() }, 150) }
+    const flush = (): void => { window.clearTimeout(timer); capture(); save() }
+    const onScroll = (): void => { capture(); window.clearTimeout(timer); timer = window.setTimeout(flush, 150) }
     root.addEventListener('scroll', onScroll, { passive: true })
-    capture()
-    save()
-    return () => { window.clearTimeout(timer); capture(); save(); root.removeEventListener('scroll', onScroll) }
-  }, [document.id, document.fileHash, isActive, positionRestored, scale])
+    window.addEventListener('pagehide', flush)
+    flush()
+    return () => {
+      flush()
+      root.removeEventListener('scroll', onScroll)
+      window.removeEventListener('pagehide', flush)
+    }
+  }, [document.id, document.fileHash, isActive, positionRestored, zoom])
 
 
   useEffect(() => {
@@ -499,17 +516,20 @@ export function PdfViewer({
           return next
         })
       },
-      { root, rootMargin: '900px 0px', threshold: [0, 0.1, 0.5, 0.9] }
+      { root, rootMargin: '900px 0px' }
     )
 
     const actualVisibility = new Map<number, number>()
+    const horizontalMargin = Math.ceil(widestPage * scaleForPage(zoom, widestPage))
     const pageObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           const pageNumber = Number((entry.target as HTMLElement).dataset.pageNumber)
           if (!Number.isInteger(pageNumber)) continue
-          if (entry.isIntersecting) actualVisibility.set(pageNumber, entry.intersectionRatio)
-          else actualVisibility.delete(pageNumber)
+          // Horizontal panning of a wide figure must not switch to a narrower page.
+          if (entry.isIntersecting && entry.boundingClientRect.height > 0) {
+            actualVisibility.set(pageNumber, entry.intersectionRect.height / entry.boundingClientRect.height)
+          } else actualVisibility.delete(pageNumber)
         }
         setCurrentPage((current) => {
           let next = current
@@ -523,7 +543,9 @@ export function PdfViewer({
           return next
         })
       },
-      { root, threshold: [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1] }
+      // Track vertical visibility even when panning a much wider neighbouring
+      // page. The rendering observer above still paints only nearby pages.
+      { root, rootMargin: `0px ${horizontalMargin}px`, threshold: [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1] }
     )
 
     for (const element of pageRefs.current.values()) {
@@ -534,30 +556,35 @@ export function PdfViewer({
       renderObserver.disconnect()
       pageObserver.disconnect()
     }
-  }, [document.id, isActive, pages.length, positionRestored, scale])
+  }, [document.id, isActive, pages.length, positionRestored, widestPage, zoom])
 
-  const firstPageWidth = pages[0]?.width ?? 0
-  const changeScale = useCallback((value: number, pointer?: Pick<WheelEvent, 'clientX' | 'clientY'>, fit = false): void => {
+  const changeZoom = useCallback((next: PdfZoom, pointer?: WheelEvent): void => {
     const root = stageRef.current
-    const next = clampPdfScale(value)
-    fitModeRef.current = fit
-    if (!root || next === scaleRef.current || !root.clientWidth) return
+    const previous = zoomRef.current
+    if (!root?.clientWidth) return
+    if (next.mode === 'manual' && previous.mode === 'manual' && next.scale === previous.scale) return
+    if (next.mode === 'fit' && previous.mode === 'fit' && next.availableWidth === previous.availableWidth) return
+    zoomRef.current = next
+    setZoom(next)
+    if (!positionRestored) return
     cancelSearchJump()
     clearSelection()
     const bounds = root.getBoundingClientRect()
-    const x = pointer?.clientX ?? bounds.left + root.clientWidth / 2
-    const y = pointer?.clientY ?? bounds.top + root.clientHeight / 2
-    const hit = root.ownerDocument.elementFromPoint(x, y)?.closest<HTMLElement>('[data-page-number]')
+    const hit = pointer && root.ownerDocument.elementFromPoint(pointer.clientX, pointer.clientY)?.closest<HTMLElement>('[data-page-number]')
     const element = hit && root.contains(hit) ? hit : pageRefs.current.get(currentPageRef.current)
     const rect = element?.getBoundingClientRect()
     if (element && rect?.height && rect.width) {
+      const x = pointer?.clientX ?? bounds.left + root.clientWidth / 2
+      const y = pointer?.clientY ?? pageZoomAnchor(bounds.top, root.clientHeight, rect.top, rect.height)
       zoomAnchor.current = { page: Number(element.dataset.pageNumber),
         x: (x - rect.left) / rect.width, y: (y - rect.top) / rect.height,
         left: x - bounds.left, top: y - bounds.top }
     }
-    scaleRef.current = next
-    setScale(next)
-  }, [cancelSearchJump, clearSelection])
+  }, [cancelSearchJump, clearSelection, positionRestored])
+
+  const stepZoom = (direction: -1 | 1): void => {
+    changeZoom({ mode: 'manual', scale: scaleFromStep(scale, direction) })
+  }
 
   // Apply the new page geometry before paint, even for consecutive wheel events.
   useLayoutEffect(() => {
@@ -573,7 +600,7 @@ export function PdfViewer({
       left: root.scrollLeft + page.left - bounds.left + anchor.x * page.width - anchor.left,
       behavior: 'instant'
     })
-  }, [scale, isActive])
+  }, [zoom, isActive])
 
   useEffect(() => {
     const root = stageRef.current
@@ -581,30 +608,32 @@ export function PdfViewer({
     const handleWheel = (event: WheelEvent): void => {
       if (!event.ctrlKey) return
       event.preventDefault()
-      changeScale(scaleFromCtrlWheel(scaleRef.current, event.deltaY), event)
+      const previous = zoomRef.current
+      const hovered = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-scale]') : null
+      const from = previous.mode === 'manual' ? previous.scale : Number(hovered?.dataset.scale) || scale
+      changeZoom({ mode: 'manual', scale: scaleFromCtrlWheel(from, event.deltaY) }, event)
     }
     root.addEventListener('wheel', handleWheel, { passive: false })
     return () => root.removeEventListener('wheel', handleWheel)
-  }, [changeScale, isActive, loadState])
+  }, [changeZoom, isActive, loadState, scale])
 
   const fitToWidth = useCallback((): void => {
     const root = stageRef.current
-    if (!firstPageWidth || !root) return
+    if (!root?.clientWidth) return
     const horizontalPadding = (element: Element): number => {
       const style = window.getComputedStyle(element)
       return parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
     }
     const padding = horizontalPadding(root) + (root.firstElementChild ? horizontalPadding(root.firstElementChild) : 0)
-    const nextScale = scaleToFit(root.clientWidth, padding, firstPageWidth)
-    changeScale(nextScale, undefined, true)
-  }, [firstPageWidth, changeScale])
+    changeZoom({ mode: 'fit', availableWidth: root.clientWidth - padding })
+  }, [changeZoom])
 
-  useEffect(() => {
-    if (pages.length === 0) return
+  useLayoutEffect(() => {
+    if (!isActive || pages.length === 0) return
     const root = stageRef.current
     if (!root) return
     const fit = (): void => {
-      if (root.clientWidth > 0 && fitModeRef.current) fitToWidth()
+      if (root.clientWidth > 0 && zoomRef.current.mode === 'fit') fitToWidth()
     }
     fit()
     let resizeTimeout: number | null = null
@@ -617,7 +646,7 @@ export function PdfViewer({
       observer.disconnect()
       if (resizeTimeout !== null) window.clearTimeout(resizeTimeout)
     }
-  }, [fitToWidth, pages.length])
+  }, [fitToWidth, isActive, pages.length])
 
   const scrollToPage = useCallback((pageNumber: number, locator?: PdfLocator | null): void => {
     const root = stageRef.current
@@ -626,15 +655,12 @@ export function PdfViewer({
     cancelSearchJump()
     setCurrentPage(pageNumber)
     currentPageRef.current = pageNumber
-    const rootRect = root.getBoundingClientRect()
+    const view = readerViewport(root)
     const pageRect = pageElement.getBoundingClientRect()
-    const offset = locator?.rects[0]?.y
-      ? locator.rects[0].y * pageRect.height
-      : 0
-    const top = root.scrollTop + pageRect.top - rootRect.top + offset - 72
     const target = locator?.rects[0]
-    const left = target ? root.scrollLeft + pageRect.left - rootRect.left +
-      (target.x + target.width / 2) * pageRect.width - root.clientWidth / 2 : root.scrollLeft
+    const top = view.scrollTop + pageRect.top - view.top + (target?.y ?? 0) * pageRect.height - 72
+    const targetX = target ? (target.x + target.width / 2) * pageRect.width : undefined
+    const left = visiblePageLeft(view, pageRect, targetX)
     root.scrollTo({ top: Math.max(0, top), left, behavior: 'instant' })
   }, [cancelSearchJump])
 
@@ -644,12 +670,16 @@ export function PdfViewer({
     const pending = searchJump.current
     const root = stageRef.current
     if (!root || !pending || pending.id !== matchId || !root.clientWidth || !result.isConnected) return
-    const bounds = root.getBoundingClientRect()
+    const page = pageRefs.current.get(pending.pageNumber)?.getBoundingClientRect()
+    if (!page?.width) return
+    const view = readerViewport(root)
     const rect = result.getBoundingClientRect()
     searchJump.current = null
+    currentPageRef.current = pending.pageNumber
+    setCurrentPage(pending.pageNumber)
     root.scrollTo({
-      top: root.scrollTop + rect.top - bounds.top - Math.min(root.clientHeight / 3, 120),
-      left: root.scrollLeft + rect.left - bounds.left - 36,
+      top: view.scrollTop + rect.top - view.top - Math.min(view.height / 3, 120),
+      left: visiblePageLeft(view, page, rect.left - page.left + Math.min(rect.width, view.width - 24) / 2),
       behavior: 'instant'
     })
   }, [])
@@ -665,7 +695,9 @@ export function PdfViewer({
       return
     }
     if (!page.querySelector('.textLayer')) {
-      root.scrollTo({ top: root.scrollTop + page.getBoundingClientRect().top - root.getBoundingClientRect().top - 18, behavior: 'instant' })
+      const view = readerViewport(root)
+      const rect = page.getBoundingClientRect()
+      root.scrollTo({ top: view.scrollTop + rect.top - view.top - 18, left: visiblePageLeft(view, rect), behavior: 'instant' })
     }
     setVisiblePages((current) => {
       if (current.has(activeSearchMatch.pageNumber)) return current
@@ -938,7 +970,7 @@ export function PdfViewer({
           <button
             className="pdf-tool-button"
             type="button"
-            onClick={() => changeScale(scaleFromStep(scaleRef.current, -1))}
+            onClick={() => stepZoom(-1)}
             disabled={scale <= MIN_PDF_SCALE}
             aria-label="缩小"
             title="缩小"
@@ -949,14 +981,14 @@ export function PdfViewer({
           <button
             className="pdf-tool-button"
             type="button"
-            onClick={() => changeScale(scaleFromStep(scaleRef.current, 1))}
+            onClick={() => stepZoom(1)}
             disabled={scale >= MAX_PDF_SCALE}
             aria-label="放大"
             title="放大"
           >
             <ZoomIn size={15} />
           </button>
-          <button className="pdf-tool-button text-tool" type="button" onClick={fitToWidth} title="适合宽度" aria-label="适合宽度">
+          <button className={`pdf-tool-button text-tool ${zoom.mode === 'fit' ? 'active' : ''}`} type="button" onClick={fitToWidth} title="适合宽度" aria-label="适合宽度" aria-pressed={zoom.mode === 'fit'}>
             <Maximize2 size={14} />
             <span>适合宽度</span>
           </button>
@@ -1032,14 +1064,21 @@ export function PdfViewer({
           if (event.target === event.currentTarget) clearSelection()
         }}
       >
-        <div className="pdf-page-stack">
+        <PdfPageStack
+          stageRef={stageRef}
+          pageRefs={pageRefs}
+          currentPageRef={currentPageRef}
+          pages={pages}
+          zoom={zoom}
+          active={isActive && positionRestored}
+        >
           {pages.map((pageInfo) => (
             <PdfPageView
               key={pageInfo.pageNumber}
               pageInfo={pageInfo}
               pdf={pdf}
               textLanguage={textLanguage}
-              scale={scale}
+              scale={scaleForPage(zoom, pageInfo.width)}
               visible={visiblePages.has(pageInfo.pageNumber)}
               annotations={visiblePages.has(pageInfo.pageNumber) ? pageAnnotations.get(pageInfo.pageNumber) ?? EMPTY_PDF_ANNOTATIONS : EMPTY_PDF_ANNOTATIONS}
               cardCount={cardsByPage.get(pageInfo.pageNumber) ?? 0}
@@ -1051,7 +1090,7 @@ export function PdfViewer({
               pageRef={pageRefFor(pageInfo.pageNumber)}
             />
           ))}
-        </div>
+        </PdfPageStack>
       </div>
 
       {selection ? (
@@ -1199,8 +1238,8 @@ export function PdfViewer({
           ariaLabel="PDF 阅读操作"
           onClose={() => setViewerContextMenu(null)}
           items={[
-            { id: 'zoom-in', label: '放大 PDF', icon: <ZoomIn size={14} />, disabled: scale >= MAX_PDF_SCALE, onSelect: () => changeScale(scaleFromStep(scaleRef.current, 1)) },
-            { id: 'zoom-out', label: '缩小 PDF', icon: <ZoomOut size={14} />, disabled: scale <= MIN_PDF_SCALE, onSelect: () => changeScale(scaleFromStep(scaleRef.current, -1)) },
+            { id: 'zoom-in', label: '放大 PDF', icon: <ZoomIn size={14} />, disabled: scale >= MAX_PDF_SCALE, onSelect: () => stepZoom(1) },
+            { id: 'zoom-out', label: '缩小 PDF', icon: <ZoomOut size={14} />, disabled: scale <= MIN_PDF_SCALE, onSelect: () => stepZoom(-1) },
             { id: 'fit-width', label: '适合阅读区宽度', icon: <Maximize2 size={14} />, separatorBefore: true, onSelect: fitToWidth },
             { id: 'find', label: '在文献中查找', icon: <Search size={14} />, onSelect: () => {
               setSearchOpen(true)
@@ -1359,6 +1398,7 @@ const PdfPageView = memo(function PdfPageView({
       className="pdf-page-shell"
       ref={pageRef}
       data-page-number={pageInfo.pageNumber}
+      data-scale={scale}
       style={{
         width: pageWidth,
         height: pageHeight,
